@@ -19,7 +19,14 @@ function backendTarget() {
 }
 
 export default defineConfig({
-  base: './',
+  // Absolute, not './'. backend/main.py serves dist/index.html for every
+  // non-/api path, so a deep link like /members/5 gets an index.html whose
+  // relative './assets/...' resolves against /members/ - the request then
+  // falls through to that same SPA catch-all and the browser receives HTML
+  // where it expected a JS module, i.e. a blank page on any refresh or
+  // bookmark of a nested route. '/assets' is where main.py actually mounts
+  // the build output.
+  base: '/',
   plugins: [react()],
   server: {
     port: Number(process.env.PORT) || 3000,

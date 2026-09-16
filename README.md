@@ -174,7 +174,7 @@ Seeded by `backend/seed_demo.py`. **Offline demo data only — deliberately triv
 | `kitchen` | Kitchen NCO |
 | `security` | Security Guard |
 
-Password for all of the above: `123456`. A break-glass supervisor account (`admin` / `admin123`) also exists.
+Password for all of the above: `123456`. There is no separate `admin` account — `manager` is the supervisor role.
 
 > ⚠️ Change these before any real deployment, and set a real `SECRET_KEY` (see [Configuration](#configuration)).
 

@@ -13,7 +13,7 @@ datas = [
 ]
 binaries = []
 hiddenimports = [
-    "passlib.handlers.bcrypt",
+    "bcrypt",
     "jose.backends.cryptography_backend",
     "uvicorn.logging",
     "uvicorn.loops.auto",

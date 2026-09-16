@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
 from sqlalchemy.orm import Session
 from backend.config import settings
 from backend.database import get_db
@@ -13,16 +13,34 @@ from backend.logging_config import get_logger
 
 logger = get_logger("security")
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
+
+# bcrypt is used directly rather than through passlib. passlib 1.7.4 (its last
+# release, 2020) probes the bcrypt backend on first use with an over-length
+# password; bcrypt >= 4.1 rejects that instead of truncating, so every
+# hash/verify call raised "password cannot be longer than 72 bytes" on any
+# machine that resolved a current bcrypt - i.e. every fresh checkout. The wire
+# format is unchanged ($2b$, 12 rounds), so existing hashes still verify.
+BCRYPT_ROUNDS = 12
+# bcrypt only ever considers the first 72 bytes; truncate here so a long
+# password is accepted rather than raising.
+BCRYPT_MAX_BYTES = 72
+
+
+def _to_bcrypt_bytes(password: str) -> bytes:
+    return password.encode("utf-8")[:BCRYPT_MAX_BYTES]
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(_to_bcrypt_bytes(password), bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return bcrypt.checkpw(_to_bcrypt_bytes(plain_password), hashed_password.encode("utf-8"))
+    except (ValueError, TypeError):
+        # Malformed/legacy hash in the row - treat as a failed login, not a 500.
+        return False
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
