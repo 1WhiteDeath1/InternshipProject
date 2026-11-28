@@ -12,7 +12,7 @@ import Dashboard from '@/pages/Dashboard';
 import StockManagement from '@/pages/StockManagement';
 import Bookings from '@/pages/Bookings';
 import RoomsOverview from '@/pages/RoomsOverview';
-import Billing from '@/pages/Billing';
+import CustomerBilling from '@/pages/CustomerBilling';
 import ClerkDeskLayout from '@/pages/clerk-desk/ClerkDeskLayout';
 import ClerkLiveGuests from '@/pages/clerk-desk/LiveGuests';
 import ClerkCheckout from '@/pages/clerk-desk/Checkout';
@@ -54,7 +54,7 @@ function App() {
                 <Route path="/stock" element={<RequirePermission item={navItemByPath('/stock')}><StockManagement /></RequirePermission>} />
                 <Route path="/bookings" element={<RequirePermission item={navItemByPath('/bookings')}><Bookings /></RequirePermission>} />
                 <Route path="/rooms-overview" element={<RequirePermission item={navItemByPath('/rooms-overview')}><RoomsOverview /></RequirePermission>} />
-                <Route path="/billing" element={<RequirePermission item={navItemByPath('/billing')}><Billing /></RequirePermission>} />
+                <Route path="/billing" element={<RequirePermission item={navItemByPath('/billing')}><CustomerBilling /></RequirePermission>} />
                 <Route path="/clerk-desk" element={<RequirePermission item={navItemByPath('/clerk-desk')}><ClerkDeskLayout /></RequirePermission>}>
                   <Route index element={<Navigate to="live" replace />} />
                   <Route path="live" element={<ClerkLiveGuests />} />

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Wallet, History } from 'lucide-react';
-import { BillPrintView } from '@/components/BillPrint';
+import { BillSheet } from '@/components/billing/BillSheet';
 import { BillStatusBadge } from '@/components/BillStatusBadge';
 import { billTypeStyle } from '@/lib/billStyles';
 import { formatCurrency } from '@/lib/currency';
@@ -18,7 +18,6 @@ import { useClerkDesk, type UnsettledInvoice } from './context';
 export default function Checkout() {
   const { desk, refresh } = useClerkDesk();
   const [settleInvoiceIds, setSettleInvoiceIds] = useState<number[] | null>(null);
-  const [settleBookingId, setSettleBookingId] = useState<number | null>(null);
   const [historyBooking, setHistoryBooking] = useState<{ id: number; name: string } | null>(null);
 
   // One settle row per guest, so their room + mess bills collect in one Pay.
@@ -75,8 +74,8 @@ export default function Checkout() {
                       <History size={14} className="mr-1" /> Order History
                     </Button>
                   )}
-                  <Button size="sm" onClick={() => { setSettleInvoiceIds(group.map(i => i.id)); setSettleBookingId(first.booking_id ?? null); }}>
-                    <Wallet size={14} className="mr-1" /> Settle &amp; Print
+                  <Button size="sm" onClick={() => setSettleInvoiceIds(group.map(i => i.id))}>
+                    <Wallet size={14} className="mr-1" /> Open Bill
                   </Button>
                 </CardContent>
               </Card>
@@ -85,9 +84,7 @@ export default function Checkout() {
         </div>
       </div>
 
-      <BillPrintView invoiceIds={settleInvoiceIds} bookingId={settleBookingId ?? undefined}
-        onClose={() => { setSettleInvoiceIds(null); setSettleBookingId(null); }}
-        allowPayments onPaymentsChanged={refresh} />
+      <BillSheet invoiceIds={settleInvoiceIds} onClose={() => { setSettleInvoiceIds(null); refresh(); }} onChanged={refresh} />
 
       <OrderHistoryDialog
         open={historyBooking !== null} onOpenChange={open => { if (!open) setHistoryBooking(null); }}

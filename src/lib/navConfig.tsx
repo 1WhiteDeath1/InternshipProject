@@ -22,6 +22,9 @@ export interface NavItem {
   // (see the numbered comment below) IS the group order too - no separate
   // list to keep in sync.
   group?: string;
+  // Kept for route guarding (App.tsx reads the permission from here) but
+  // not shown in the sidebar - reachable from a link inside another page.
+  hidden?: boolean;
 }
 
 // Single source of truth for "which permission does this screen need" -
@@ -53,18 +56,23 @@ export const navItems: NavItem[] = [
 
   // --- Money & desk operations (Clerk) ---
   { path: '/clerk-desk', label: 'Clerk Desk', icon: LayoutGrid, feature: 'clerk_desk', requiredPermission: { module: 'clerk_desk', action: 'view' }, group: 'Front Desk & Billing' },
-  { path: '/billing', label: 'Billing', icon: Receipt, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
+  // One searchable Customer Billing History for guests AND members - replaces
+  // the old separate Billing (guest invoices) and Mess Billing sidebar items.
+  { path: '/billing', label: 'Customer Billing', icon: Receipt, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
   // Clerk owns mess_billing end-to-end now (generate, issue, collect) - this
   // standalone page is their entry point for generating the period's bills
   // and logging guest meal charges; Clerk Desk's Members tab is where they
   // issue/collect/discount/print what gets generated here.
-  { path: '/mess-billing', label: 'Mess Billing', icon: Wallet, feature: 'mess_billing', requiredPermission: { module: 'mess_billing', action: 'view' }, group: 'Front Desk & Billing' },
+  // Off the sidebar: generating member bills now happens on Clerk Desk ->
+  // Members, and bills are worked from Customer Billing. Still routable for
+  // logging sponsored guest meals (linked from Clerk Desk -> Members).
+  { path: '/mess-billing', label: 'Mess Billing', icon: Wallet, feature: 'mess_billing', requiredPermission: { module: 'mess_billing', action: 'view' }, group: 'Front Desk & Billing', hidden: true },
   { path: '/billing-reports', label: 'Income & Cost', icon: Scale, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
   // Same page as Income & Cost above (AG Branch is one card within it) -
   // a second, distinctly-labeled entry point so it's directly reachable
   // from the sidebar by its own name, not just as a scroll-down inside a
   // broader financial-summary page.
-  { path: '/billing-reports#ag-branch', label: 'AG Branch Advance Report', icon: Landmark, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
+  { path: '/billing-reports#ag-branch', label: 'AG Branch Report', icon: Landmark, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
   { path: '/expenses', label: 'Expenses', icon: Banknote, feature: null, requiredPermission: { module: 'clerk_desk', action: 'view' }, group: 'Front Desk & Billing' },
 
   // --- Kitchen & stock operations (Kitchen NCO) ---

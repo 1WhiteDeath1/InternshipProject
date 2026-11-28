@@ -70,7 +70,24 @@ def _migrate_mess_bills_gas_amount(engine):
             logger.info("migration: added mess_bills.gas_amount")
 
 
+def _migrate_mess_bill_payments_ledger_columns(engine):
+    # AG Branch fee on online member payments + split-mode receipt grouping.
+    with engine.connect() as conn:
+        cols = conn.execute(text("PRAGMA table_info(mess_bill_payments)")).fetchall()
+        if not cols:
+            return
+        names = {c[1] for c in cols}
+        if "ag_branch_fee" not in names:
+            conn.execute(text("ALTER TABLE mess_bill_payments ADD COLUMN ag_branch_fee NUMERIC(10, 2)"))
+            logger.info("migration: added mess_bill_payments.ag_branch_fee")
+        if "receipt_id" not in names:
+            conn.execute(text("ALTER TABLE mess_bill_payments ADD COLUMN receipt_id INTEGER REFERENCES payment_receipts(id)"))
+            logger.info("migration: added mess_bill_payments.receipt_id")
+        conn.commit()
+
+
 MIGRATIONS = [
     _migrate_mess_bills_ala_carte, _migrate_mess_bills_master_bill_fields,
     _migrate_mess_bill_payments_voucher_number, _migrate_mess_bills_gas_amount,
+    _migrate_mess_bill_payments_ledger_columns,
 ]

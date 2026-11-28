@@ -24,6 +24,7 @@ from backend.services.mess_billing_calc import get_man_days, get_setting_float, 
 from backend.services.mess_charge_calc import get_member_gas_total
 from backend.services.room_pricing import get_hra_rank_rate, get_hra_utility_rate, get_womens_bloc_rank_rate
 from backend.services.master_bill import assemble_rows, MASTER_BILL_PRESET_HEADS
+from backend.services.ledger import ag_branch_fee
 
 
 def _gas_percentage(db: Session) -> float:
@@ -74,11 +75,36 @@ def _prior_outstanding_for_member(db: Session, member_id: int) -> float:
     prior = db.query(MessBill).filter(MessBill.member_id == member_id).all()
     total = 0.0
     for bill in prior:
-        payable = float(bill.total_amount or 0) + float(bill.last_debit_balance or 0)
+        payable = float(bill.total_amount or 0)  # last_debit_balance is display-only (see billing._invoice_net_owed)
         owed = payable - float(bill.amount_paid or 0)
         if owed > 0:
             total += owed
     return round(total, 2)
+
+def recompute_mess_bill_total(db: Session, bill: MessBill) -> None:
+    """The one formula for a member bill's payable total: dining - discount
+    + stay + extras + a la carte + gas + every ad-hoc MessBillCharge.
+    Ad-hoc charges (Masjid, Band Fund...) used to print on the bill but were
+    never added to total_amount, so payment status and balances ignored
+    them; every mutation now recomputes through here. Re-derives payment
+    status too, since the total can move under money already paid."""
+    db.flush()
+    charges = db.query(func.coalesce(func.sum(MessBillCharge.amount), 0)).filter(MessBillCharge.mess_bill_id == bill.id).scalar() or 0
+    bill.total_amount = (
+        float(bill.base_menu_amount or 0) - float(bill.discount_amount or 0)
+        + float(bill.stay_amount or 0) + float(bill.extra_meals_amount or 0)
+        + float(bill.ala_carte_amount or 0) + float(bill.gas_amount or 0)
+        + float(charges)
+    )
+    paid = float(bill.amount_paid or 0)
+    if bill.status != MessBillStatus.DRAFT:
+        if paid >= float(bill.total_amount) - 0.01 and paid > 0:
+            bill.status = MessBillStatus.PAID
+        elif paid > 0.01:
+            bill.status = MessBillStatus.PARTIALLY_PAID
+        elif bill.status in (MessBillStatus.PAID, MessBillStatus.PARTIALLY_PAID):
+            bill.status = MessBillStatus.ISSUED
+
 
 logger = get_logger("app")
 router = APIRouter(dependencies=[Depends(PermissionChecker("mess_billing", "view"))])
@@ -137,7 +163,8 @@ async def outstanding_bills_summary(db: Session = Depends(get_db), current_user=
     The total is what's actually still owed - total + carried-forward balance
     - already paid - matching how record_mess_bill_payment computes payable,
     rather than the gross bill amount."""
-    owed = MessBill.total_amount + func.coalesce(MessBill.last_debit_balance, 0) - func.coalesce(MessBill.amount_paid, 0)
+    # Each bill's own balance only - last_debit_balance repeats older bills' debt.
+    owed = MessBill.total_amount - func.coalesce(MessBill.amount_paid, 0)
     rows = db.query(
         MessBill.status, func.count(MessBill.id), func.coalesce(func.sum(owed), 0),
     ).group_by(MessBill.status).all()
@@ -405,6 +432,8 @@ async def generate_bills(month: int = Query(..., ge=1, le=12), year: int = Query
         bill.applied_discount_rate = discount_rate
         bill.discount_amount = discount_amount
         bill.total_amount = total_amount
+        if bill.id:
+            recompute_mess_bill_total(db, bill)  # keeps already-logged ad-hoc charges in the total
         bill.generated_at = datetime.utcnow()
         bill.generated_by = current_user.id
         for o in ala_carte_orders:
@@ -508,14 +537,7 @@ async def apply_discount(bill_id: int, data: DiscountApplyRequest, request: Requ
     # Mirror the total formula in generate_bills exactly - every additive
     # component must be here, or applying a discount silently erases it. The a
     # la carte charges in particular were being dropped from the recomputed total.
-    bill.total_amount = (
-        pre_discount_menu
-        - float(bill.discount_amount)
-        + float(bill.stay_amount or 0)
-        + float(bill.extra_meals_amount or 0)
-        + float(bill.ala_carte_amount or 0)
-        + float(bill.gas_amount or 0)
-    )
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(bill)
 
@@ -571,6 +593,7 @@ async def add_mess_bill_charge(bill_id: int, data: MessBillChargeCreate, request
 
     charge = MessBillCharge(mess_bill_id=bill_id, head=data.head.strip(), amount=data.amount, reason=data.reason.strip(), created_by=current_user.id)
     db.add(charge)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(charge)
     log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "mess_bill_charges", charge.id, after_state=serialize_model(charge), reason=charge.reason, ip_address=request.client.host)
@@ -587,7 +610,9 @@ async def delete_mess_bill_charge(charge_id: int, request: Request, db: Session 
     if charge.mess_bill.bill_made_at is not None:
         raise HTTPException(status_code=400, detail="This bill has been made - charges can no longer be removed here")
     before = serialize_model(charge)
+    bill = charge.mess_bill
     db.delete(charge)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     log_audit(db, current_user.id, current_user.full_name, AuditAction.SOFT_DELETE, "mess_bill_charges", charge_id, before_state=before, reason="Charge removed before Make Bill", ip_address=request.client.host)
     return {"message": "Charge removed"}
@@ -611,7 +636,7 @@ async def correct_mess_bill_charge(charge_id: int, data: MessBillChargeCorrectio
     old_amount = float(charge.amount)
     before = serialize_model(charge)
     charge.amount = data.new_amount
-    bill.total_amount = float(bill.total_amount) + (data.new_amount - old_amount)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(charge)
 
@@ -650,7 +675,7 @@ async def correct_mess_bill_field(bill_id: int, data: MessBillFieldCorrection, r
     old_amount = float(getattr(bill, data.field) or 0)
     before = serialize_model(bill)
     setattr(bill, data.field, data.new_amount)
-    bill.total_amount = float(bill.total_amount) + (data.new_amount - old_amount)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(bill)
 
@@ -711,6 +736,11 @@ async def make_mess_bill(bill_id: int, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=404, detail="Bill not found")
     if bill.bill_made_at is None:
         bill.bill_made_at = datetime.utcnow()
+        # Making (locking) the bill is the point it's handed to the member,
+        # so a still-draft bill is issued here too - payment is taken right
+        # after printing, without a separate Issue step.
+        if bill.status == MessBillStatus.DRAFT:
+            bill.status = MessBillStatus.ISSUED
         db.commit()
         log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "mess_bills", bill.id, after_state={"bill_made_at": bill.bill_made_at.isoformat()}, ip_address=request.client.host)
     return {"bill_made_at": bill.bill_made_at}
@@ -789,10 +819,13 @@ async def record_mess_bill_payment(bill_id: int, data: MessBillPaymentCreate, re
         raise HTTPException(status_code=400, detail="Issue the bill before recording a payment")
 
     payment = MessBillPayment(mess_bill_id=bill_id, amount=data.amount, method=data.method,
-                               voucher_number=data.voucher_number, notes=data.notes, received_by=current_user.id)
+                               voucher_number=data.voucher_number, notes=data.notes, received_by=current_user.id,
+                               ag_branch_fee=ag_branch_fee(db, data.method, data.amount))
     db.add(payment)
     bill.amount_paid = float(bill.amount_paid or 0) + data.amount
-    payable = float(bill.total_amount) + float(bill.last_debit_balance or 0)
+    # This bill alone - last_debit_balance is the member's older bills,
+    # which stay open on their own rows (see billing._invoice_net_owed).
+    payable = float(bill.total_amount)
     if bill.amount_paid >= payable - 0.01:
         bill.status = MessBillStatus.PAID
     elif bill.amount_paid > 0.01:

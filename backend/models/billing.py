@@ -70,6 +70,10 @@ class InvoiceItem(Base):
     # "Make Bill" locks it) - null for every item swept in at checkout time,
     # which already carries its own justification (a real charge/computation).
     reason = Column(String(255), nullable=True)
+    # Paper-form head this line prints under (services/master_bill.py's
+    # vocabulary) - set by the Bill Sheet editor; null on checkout-generated
+    # lines, which fall back to master_bill.paper_head_for_description().
+    head = Column(String(100), nullable=True)
 
     invoice = relationship("Invoice", back_populates="items")
 
@@ -92,6 +96,11 @@ class InvoicePayment(Base):
     # for what the mess actually nets after AG Branch's own deduction.
     voucher_number = Column(String(50), nullable=True)
     ag_branch_fee = Column(Numeric(10, 2), nullable=True)
+    # The settlement (one customer visit to the counter, possibly split
+    # across cash/online/bank and across several bills) this row belongs to -
+    # see models/accounts.PaymentReceipt. Null for rows recorded before the
+    # receipt grouping existed.
+    receipt_id = Column(Integer, ForeignKey("payment_receipts.id"), nullable=True)
     received_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
 

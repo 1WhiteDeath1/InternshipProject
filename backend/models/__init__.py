@@ -32,8 +32,10 @@ from backend.models.mess_billing import MessBill, GuestMealCharge, MessBillCharg
 from backend.models.expenses import Expense
 from backend.models.events import Event, EventMenuItem
 from backend.models.directives import Directive
+from backend.models.accounts import PaymentReceipt, CustomerCredit, BillTemplate
 
 __all__ = [
+    "PaymentReceipt", "CustomerCredit", "BillTemplate",
     "UserStatus", "BookingStatus", "RoomStatus", "RoomType", "InvoiceStatus",
     "WasteCategory", "AlertSeverity", "AlertStatus", "AuditAction",
     "MessCategory", "MemberStatus", "ClientCategory", "MealType", "AttendanceStatus", "DiningStatus",

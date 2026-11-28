@@ -123,6 +123,7 @@ function SidebarNav() {
   const noDashboard = homePath !== '/dashboard';
 
   const filteredNav = navItems.filter(item => {
+    if (item.hidden) return false;
     if (item.path === '/dashboard' && noDashboard) return false;
     if (item.requiredPermission && !hasPermission(user, item.requiredPermission.module, item.requiredPermission.action)) return false;
     if (item.requiredPermissionAny && !item.requiredPermissionAny.some(p => hasPermission(user, p.module, p.action))) return false;

@@ -225,6 +225,22 @@ def _migrate_invoices_master_bill_fields(engine):
         conn.commit()
 
 
+def _migrate_billing_ledger_columns(engine):
+    # Customer-ledger rework: InvoiceItem.head (paper-form head chosen in the
+    # Bill Sheet editor) and InvoicePayment.receipt_id (split-mode settlement
+    # grouping, see models/accounts.PaymentReceipt). Additive/nullable.
+    with engine.connect() as conn:
+        for table, col, ddl in (
+            ("invoice_items", "head", "VARCHAR(100)"),
+            ("invoice_payments", "receipt_id", "INTEGER REFERENCES payment_receipts(id)"),
+        ):
+            cols = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            if cols and col not in {c[1] for c in cols}:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+                logger.info(f"migration: added {table}.{col}")
+        conn.commit()
+
+
 MIGRATIONS = [
     _migrate_invoices_bill_type,
     _migrate_invoices_complimentary,
@@ -235,4 +251,5 @@ MIGRATIONS = [
     _migrate_invoice_payments_ag_branch,
     _migrate_invoice_items_reason,
     _migrate_invoices_master_bill_fields,
+    _migrate_billing_ledger_columns,
 ]

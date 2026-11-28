@@ -94,6 +94,10 @@ class MessBillPayment(Base):
     # Required when method is online_ag_branch, optional for bank_transfer -
     # mirrors InvoicePayment.voucher_number (see billing.py's PaymentCreate).
     voucher_number = Column(String(50), nullable=True)
+    # AG Branch's cut of an Online/AG Branch payment (pct x this row's own
+    # amount) - mirrors InvoicePayment.ag_branch_fee.
+    ag_branch_fee = Column(Numeric(10, 2), nullable=True)
+    receipt_id = Column(Integer, ForeignKey("payment_receipts.id"), nullable=True)
     notes = Column(Text)
     received_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)

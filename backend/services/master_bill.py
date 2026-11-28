@@ -84,3 +84,49 @@ def assemble_rows(*, entries: list[dict], last_debit_balance: float, credits: fl
     total_debit = sum(r["amount"] for r in rows)
     net_debits = total_debit - credits
     return {"rows": rows, "total_debit": total_debit, "credits": credits, "net_debits": net_debits}
+
+
+# Heads that belong on the MESS side when a guest stay is billed as two
+# invoices (room + mess) - a Bill Sheet row the Clerk adds under one of these
+# lands on the mess invoice, everything else on the room invoice. Keeps
+# reports/summary's room-vs-mess income split honest.
+MESS_SIDE_HEADS = {
+    "Messing attendance", "Table Money", "Extra Messing", "Bar", "Tea Bar EME Dte",
+    "Sui Gas Charges on Messing / Extra Messing",
+}
+
+# Checkout-generated room component descriptions look like
+# "Room Rent - Room 101 22 Nov - 23 Nov"; map their prefix onto the paper
+# form's head so the Bill Sheet places them on the right printed row.
+_DESCRIPTION_PREFIX_HEADS = [
+    ("Guest Room Charges", "Guest Room Charges"),
+    ("Room Rent", "Guest Room Charges"),
+    ("Tariff Rate", "Guest Room Charges"),
+    ("Daily Allowance (DA) Charge", "Guest Room Charges"),
+    ("HRA Rank Rate", "Guest Room Charges"),
+    ("Electricity Charges", "Normal Electric Charges"),
+    ("Generator Charges", "Generator Charges"),
+    ("Sui Gas Bill", "Sui Gas Bill"),
+    ("Room Utilities", "Hot Water / Heater / AC Charges"),
+    ("Sui Gas Charges on Messing", "Sui Gas Charges on Messing / Extra Messing"),
+    ("Extra Mattress", "Extra Mettress"),
+]
+
+
+def paper_head_for_description(description: str) -> str:
+    """Best-effort paper-form head for a free-text invoice line. Anything
+    that doesn't match keeps its own description as its head (it prints as
+    an extra row after the fixed ones, never dropped)."""
+    if description in MASTER_BILL_LINE_ITEMS:
+        return description
+    for prefix, head in _DESCRIPTION_PREFIX_HEADS:
+        if description.startswith(prefix):
+            return head
+    return description
+
+
+# The bill book in use at the EME Officers Mess - seeded as the first,
+# default-for-everyone template (see routers/accounts.py). Last Debit
+# Balance is not a row here: it's computed live from the customer's
+# account and always printed first.
+DEFAULT_TEMPLATE_ROWS = [h for h in MASTER_BILL_LINE_ITEMS if h != "Last Debit Balance"]
