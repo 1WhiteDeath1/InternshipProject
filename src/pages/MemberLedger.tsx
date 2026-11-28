@@ -9,6 +9,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
 import { ArrowLeft, IdCard } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
+import { CustomerStatementPanel } from '@/components/billing/CustomerStatementPanel';
+import { useAuth } from '@/contexts/useAuth';
+import { hasPermission } from '@/contexts/auth-context';
 
 interface MemberDetail {
   id: number; service_number: string; full_name: string; rank: string; unit: string | null;
@@ -48,6 +51,10 @@ export default function MemberLedger() {
   const { id } = useParams<{ id: string }>();
   const memberId = parseInt(id ?? '', 10);
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // Same account view guests get on Customer Billing - only for roles that
+  // can see money (the members roster itself is wider than that).
+  const canSeeAccount = hasPermission(user, 'billing', 'view') || hasPermission(user, 'clerk_desk', 'view');
 
   const [member, setMember] = useState<MemberDetail | null>(null);
   const [residencies, setResidencies] = useState<Residency[]>([]);
@@ -105,11 +112,20 @@ export default function MemberLedger() {
         </CardContent>
       </Card>
 
-      <Tabs defaultValue="room">
-        <TabsList className="grid w-full grid-cols-2 max-w-xs">
+      <Tabs defaultValue={canSeeAccount ? 'account' : 'room'}>
+        <TabsList>
+          {canSeeAccount && <TabsTrigger value="account">Bills &amp; Payments</TabsTrigger>}
           <TabsTrigger value="room">Room Allocation</TabsTrigger>
           <TabsTrigger value="dining">Dining & Mess Account</TabsTrigger>
         </TabsList>
+
+        {canSeeAccount && memberId > 0 && (
+          <TabsContent value="account">
+            <Card><CardContent className="p-4">
+              <CustomerStatementPanel customer={{ kind: 'member', id: memberId }} compactHeader />
+            </CardContent></Card>
+          </TabsContent>
+        )}
 
         <TabsContent value="room" className="space-y-4">
           <Card>

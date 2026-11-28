@@ -152,7 +152,26 @@ def _invoice_bill_out(inv: Invoice) -> dict:
         "status": inv.status.value, "made": inv.bill_made_at is not None, "booking_id": inv.booking_id,
         "room": inv.booking.room.room_number if inv.booking and inv.booking.room else None,
         "customer_type": _invoice_customer_type(inv),
+        "lines": [{"label": it.head or paper_head_for_description(it.description),
+                   "note": it.description if it.description != (it.head or paper_head_for_description(it.description)) else None,
+                   "amount": round(float(it.total_price or 0), 2)} for it in inv.items if float(it.total_price or 0)],
+        "discount": round(float(inv.discount or 0), 2),
     }
+
+
+def _mess_bill_lines(bill: MessBill) -> list[dict]:
+    """What a member's monthly bill is made of - dining, kitchen extras,
+    room/HRA, gas and every ad-hoc mess charge - so a member's statement is
+    as itemised as a guest's."""
+    lines = [
+        {"label": "Messing attendance", "note": f"{bill.man_days} days @ Rs {float(bill.per_head_rate or 0):,.0f}/day", "amount": float(bill.base_menu_amount or 0)},
+        {"label": "Extra Messing (guest meals)", "note": None, "amount": float(bill.extra_meals_amount or 0)},
+        {"label": "Extra Messing (special orders)", "note": None, "amount": float(bill.ala_carte_amount or 0)},
+        {"label": "Sui Gas Charges on Messing", "note": None, "amount": float(bill.gas_amount or 0)},
+        {"label": "Guest Room / HRA Charges", "note": None, "amount": float(bill.stay_amount or 0)},
+    ]
+    lines += [{"label": c.head, "note": c.reason, "amount": float(c.amount)} for c in bill.charges]
+    return [dict(ln, amount=round(ln["amount"], 2)) for ln in lines if ln["amount"]]
 
 
 def _mess_bill_out(bill: MessBill) -> dict:
@@ -164,6 +183,8 @@ def _mess_bill_out(bill: MessBill) -> dict:
         "total": round(total, 2), "paid": round(paid, 2), "balance": round(max(total - paid, 0), 2),
         "status": bill.status.value, "made": bill.bill_made_at is not None, "booking_id": None, "room": None,
         "customer_type": _member_customer_type(bill.member),
+        "lines": _mess_bill_lines(bill),
+        "discount": round(float(bill.discount_amount or 0), 2),
     }
 
 

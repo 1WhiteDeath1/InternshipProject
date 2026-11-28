@@ -502,6 +502,14 @@ async def mark_bill_paid(bill_id: int, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=400, detail="Only an issued bill can be marked paid")
 
     before = serialize_model(bill)
+    # Record the money as a real payment row so the member's payment history
+    # (Customer Billing statement, receipts, collections) isn't left with a
+    # "paid" bill and no trace of how it was paid.
+    balance = round(float(bill.total_amount or 0) - float(bill.amount_paid or 0), 2)
+    if balance > 0:
+        db.add(MessBillPayment(mess_bill_id=bill.id, amount=balance, method="Cash Deposit",
+                               notes="Marked paid in full", received_by=current_user.id))
+        bill.amount_paid = float(bill.amount_paid or 0) + balance
     bill.status = MessBillStatus.PAID
     db.commit()
     db.refresh(bill)

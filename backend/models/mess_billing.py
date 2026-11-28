@@ -49,6 +49,7 @@ class MessBill(Base):
     generated_by = Column(Integer, ForeignKey("users.id"))
 
     member = relationship("Member")
+    charges = relationship("MessBillCharge", back_populates="mess_bill", order_by="MessBillCharge.id")
 
     __table_args__ = (
         Index("uq_messbill_period", "member_id", "year", "month", unique=True),
@@ -73,7 +74,7 @@ class MessBillCharge(Base):
     created_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    mess_bill = relationship("MessBill")
+    mess_bill = relationship("MessBill", back_populates="charges")
 
     __table_args__ = (
         Index("idx_messbillcharge_bill", "mess_bill_id"),
