@@ -18,7 +18,7 @@ import { formatCurrency } from '@/lib/currency';
    done occasionally, not per-service - which is why it sits behind its own
    tab rather than on the Meals board. */
 
-interface MenuItem { id: number; name: string; meal_type: string; day_of_week: string | null; price: number; is_active: boolean }
+interface MenuItem { id: number; name: string; meal_type: string; day_of_week: string | null; price: number; is_active: boolean; is_cooked: boolean }
 interface MenuEditRequest {
   id: number; is_new_item: boolean; proposed_name: string; proposed_price: number;
   status: string;
@@ -31,6 +31,15 @@ const emptyForm = { name: '', price: 0, meal_type: 'lunch', day_of_week: '', rea
 export function MenuTab() {
   const { user } = useAuth();
   const canPropose = hasPermission(user, 'menu', 'create') || hasPermission(user, 'menu', 'edit');
+  const canKitchenEdit = hasPermission(user, 'kitchen', 'edit');
+  // Cooked or not decides gas (10% on cooked food only) - not a price
+  // change, so it's a direct one-tap toggle, no Manager approval.
+  const toggleCooked = async (m: MenuItem) => {
+    try {
+      await api.put(`/kitchen/menu/${m.id}/cooked`, { is_cooked: !m.is_cooked });
+      setItems(list => list.map(x => x.id === m.id ? { ...x, is_cooked: !m.is_cooked } : x));
+    } catch (err) { toast.error(getErrorMessage(err, 'Failed to update')); }
+  };
 
   const [items, setItems] = useState<MenuItem[]>([]);
   const [requests, setRequests] = useState<MenuEditRequest[]>([]);
@@ -118,11 +127,11 @@ export function MenuTab() {
             <TableHeader>
               <TableRow>
                 <TableHead>Day</TableHead><TableHead>Meal</TableHead><TableHead>Dish</TableHead>
-                <TableHead>Price</TableHead>{canPropose && <TableHead className="w-24">Actions</TableHead>}
+                <TableHead>Price</TableHead><TableHead title="Gas is charged on cooked food only">Cooked (gas)</TableHead>{canPropose && <TableHead className="w-24">Actions</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {loading && <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">Loading…</TableCell></TableRow>}
+              {loading && <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">Loading…</TableCell></TableRow>}
               {!loading && shown.map(m => (
                 <TableRow key={m.id} className={canPropose ? 'cursor-pointer hover:bg-accent' : ''}
                   onClick={() => canPropose && openEdit(m)}>
@@ -130,6 +139,12 @@ export function MenuTab() {
                   <TableCell className="capitalize">{m.meal_type}</TableCell>
                   <TableCell className="font-medium">{m.name}</TableCell>
                   <TableCell className="font-mono">{formatCurrency(m.price)}</TableCell>
+                  <TableCell>
+                    <button type="button" disabled={!canKitchenEdit} onClick={e => { e.stopPropagation(); toggleCooked(m); }}
+                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${m.is_cooked ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200' : 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200'} ${canKitchenEdit ? 'hover:opacity-80' : 'cursor-default'}`}>
+                      {m.is_cooked ? 'Cooked' : 'Not cooked'}
+                    </button>
+                  </TableCell>
                   {canPropose && (
                     <TableCell>
                       <Button size="sm" variant="ghost" onClick={e => { e.stopPropagation(); openEdit(m); }}>Edit</Button>
@@ -138,7 +153,7 @@ export function MenuTab() {
                 </TableRow>
               ))}
               {!loading && shown.length === 0 && (
-                <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
                   No dishes {mealFilter === 'all' ? 'yet' : `for ${mealFilter}`}
                 </TableCell></TableRow>
               )}

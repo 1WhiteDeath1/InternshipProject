@@ -86,8 +86,18 @@ def _migrate_mess_bill_payments_ledger_columns(engine):
         conn.commit()
 
 
+def _migrate_mess_bills_misc_amount(engine):
+    with engine.connect() as conn:
+        cols = conn.execute(text("PRAGMA table_info(mess_bills)")).fetchall()
+        if cols and "misc_amount" not in {c[1] for c in cols}:
+            conn.execute(text("ALTER TABLE mess_bills ADD COLUMN misc_amount NUMERIC(12, 2) DEFAULT 0"))
+            conn.commit()
+            logger.info("migration: added mess_bills.misc_amount")
+
+
 MIGRATIONS = [
     _migrate_mess_bills_ala_carte, _migrate_mess_bills_master_bill_fields,
     _migrate_mess_bill_payments_voucher_number, _migrate_mess_bills_gas_amount,
     _migrate_mess_bill_payments_ledger_columns,
+    _migrate_mess_bills_misc_amount,
 ]

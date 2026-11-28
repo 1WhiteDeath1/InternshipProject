@@ -73,9 +73,49 @@ def _migrate_kitchen_orders_price_override(engine):
             logger.info("migration: added kitchen_orders.price_override")
 
 
+def _migrate_kitchen_order_desk(engine):
+    # Order desk rework: cooked flag on menu items (gas is only charged on
+    # cooked food), and per-order custom name / cooked / frozen price /
+    # walk-in guest on kitchen orders. All additive.
+    with engine.connect() as conn:
+        for table, col, ddl in (
+            ("menu_items", "is_cooked", "BOOLEAN DEFAULT 1"),
+            ("kitchen_orders", "custom_name", "VARCHAR(200)"),
+            ("kitchen_orders", "is_cooked", "BOOLEAN"),
+            ("kitchen_orders", "unit_price", "NUMERIC(12, 2)"),
+            ("kitchen_orders", "guest_id", "INTEGER REFERENCES guests(id)"),
+        ):
+            cols = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            if cols and col not in {c[1] for c in cols}:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+                logger.info(f"migration: added {table}.{col}")
+        conn.commit()
+
+
+def _migrate_kitchen_rates_v2(engine):
+    # Mess policy (2026-11): gas is 10% of cooked food. Applied once - a
+    # marker setting stops it overwriting a rate the NCO changes later.
+    with engine.connect() as conn:
+        if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='system_settings'")).fetchall():
+            return
+        if conn.execute(text("SELECT 1 FROM system_settings WHERE key='kitchen_rates_v2_applied'")).fetchall():
+            return
+        if conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='gas_charge_rate'")).fetchall():
+            row = conn.execute(text("SELECT id FROM gas_charge_rate LIMIT 1")).fetchall()
+            if row:
+                conn.execute(text("UPDATE gas_charge_rate SET percentage=10"))
+            else:
+                conn.execute(text("INSERT INTO gas_charge_rate (percentage) VALUES (10)"))
+        conn.execute(text("INSERT INTO system_settings (key, value) VALUES ('kitchen_rates_v2_applied', '1')"))
+        conn.commit()
+        logger.info("migration: gas rate set to 10% (kitchen rates v2)")
+
+
 MIGRATIONS = [
     _migrate_kitchen_orders,
     _migrate_kitchen_orders_ala_carte,
     _migrate_kitchen_orders_gas_amount,
     _migrate_kitchen_orders_price_override,
+    _migrate_kitchen_order_desk,
+    _migrate_kitchen_rates_v2,
 ]

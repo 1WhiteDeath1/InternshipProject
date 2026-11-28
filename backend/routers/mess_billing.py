@@ -21,7 +21,7 @@ from backend.audit import log_audit, serialize_model, AuditAction
 from backend.logging_config import get_logger
 from backend.alerts import create_alert
 from backend.services.mess_billing_calc import get_man_days, get_setting_float, get_setting_str
-from backend.services.mess_charge_calc import get_member_gas_total
+from backend.services.mess_charge_calc import get_member_gas_total, gas_percentage, misc_charge, order_unit_price
 from backend.services.room_pricing import get_hra_rank_rate, get_hra_utility_rate, get_womens_bloc_rank_rate
 from backend.services.master_bill import assemble_rows, MASTER_BILL_PRESET_HEADS
 from backend.services.ledger import ag_branch_fee
@@ -31,8 +31,7 @@ def _gas_percentage(db: Session) -> float:
     # Duplicated from billing.py's helper of the same name - both are tiny
     # and this keeps the guest-billing and mess-billing domains decoupled,
     # matching _invoice_qr_svg's existing duplication below.
-    row = db.query(GasChargeRate).first()
-    return float(row.percentage) if row else 0.0
+    return gas_percentage(db)  # policy lives in services/mess_charge_calc.py
 
 
 PAYMENT_METHOD_ONLINE = "Online/AG Branch"
@@ -94,7 +93,7 @@ def recompute_mess_bill_total(db: Session, bill: MessBill) -> None:
         float(bill.base_menu_amount or 0) - float(bill.discount_amount or 0)
         + float(bill.stay_amount or 0) + float(bill.extra_meals_amount or 0)
         + float(bill.ala_carte_amount or 0) + float(bill.gas_amount or 0)
-        + float(charges)
+        + float(bill.misc_amount or 0) + float(charges)
     )
     paid = float(bill.amount_paid or 0)
     if bill.status != MessBillStatus.DRAFT:
@@ -409,11 +408,14 @@ async def generate_bills(month: int = Query(..., ge=1, le=12), year: int = Query
             KitchenOrder.status == "served", KitchenOrder.invoiced_at.is_(None),
             KitchenOrder.created_at >= period_start_dt, KitchenOrder.created_at <= period_end_dt,
         ).all()
-        ala_carte_amount = float(sum((o.menu_item.price if o.menu_item else 0) * o.quantity_ordered for o in ala_carte_orders))
-        gas_amount = get_member_gas_total(db, member.id, month, year, fallback_percentage=fallback_gas_percentage)
+        ala_carte_amount = float(sum(order_unit_price(o) * o.quantity_ordered for o in ala_carte_orders))
+        gas_amount = get_member_gas_total(db, member.id, month, year, fallback_percentage=fallback_gas_percentage,
+                                          ala_carte_orders=ala_carte_orders)
+        # 5% (setting) of all the period's food: messing + guest meals + special orders.
+        misc_amount = misc_charge(db, base_menu_amount + extra_meals_amount + ala_carte_amount)
         discount_rate = float(member.custom_discount_rate) if member.custom_discount_rate and member.custom_discount_rate > 0 else default_discount_rate
         discount_amount = base_menu_amount * discount_rate / 100
-        total_amount = base_menu_amount - discount_amount + stay_amount + extra_meals_amount + ala_carte_amount + gas_amount
+        total_amount = base_menu_amount - discount_amount + stay_amount + extra_meals_amount + ala_carte_amount + gas_amount + misc_amount
 
         if existing:
             bill = existing
@@ -429,6 +431,7 @@ async def generate_bills(month: int = Query(..., ge=1, le=12), year: int = Query
         bill.extra_meals_amount = extra_meals_amount
         bill.ala_carte_amount = ala_carte_amount
         bill.gas_amount = gas_amount
+        bill.misc_amount = misc_amount
         bill.applied_discount_rate = discount_rate
         bill.discount_amount = discount_amount
         bill.total_amount = total_amount

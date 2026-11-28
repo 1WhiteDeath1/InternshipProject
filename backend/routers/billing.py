@@ -29,11 +29,12 @@ from backend.services.mess_billing_calc import get_setting_float, get_setting_st
 from backend.services.room_pricing import reprice_for_departure
 from backend.services.mess_charge_calc import (
     compute_unbilled_mess_total, compute_unbilled_gas_total, meal_multiplier_for_booking as _meal_multiplier,
+    gas_percentage as _calc_gas_percentage, misc_charge,
     walkin_meal_multiplier as _walkin_meal_multiplier,
 )
 from backend.services.master_bill import assemble_rows, MASTER_BILL_PRESET_HEADS
 from backend.services.ledger import ag_branch_fee, ag_branch_pct, PAYMENT_METHOD_CREDIT
-from backend.models import MessBill, MessBillPayment, CustomerCredit, Member
+from backend.models import MessBill, MessBillPayment, CustomerCredit, Member, KitchenBillHandoff
 
 logger = get_logger("app")
 router = APIRouter()
@@ -266,8 +267,7 @@ async def customer_history(guest_id: int, db: Session = Depends(get_db), current
 
 
 def _gas_percentage(db: Session) -> float:
-    row = db.query(GasChargeRate).first()
-    return float(row.percentage) if row else 0.0
+    return _calc_gas_percentage(db)  # services/mess_charge_calc.py owns the policy
 
 
 # Display labels for compute_booking_price()'s components dict keys (see
@@ -303,7 +303,7 @@ def _gather_unbilled_items(db: Session, booking_id: int, *, mess_override: float
     fixed structural line (Extra Mattress/Late Fee) with neither set."""
     booking = db.query(Booking).filter(Booking.id == booking_id).first()
     room_items, mess_items, unpriced = [], [], []
-    amounts = {"room": 0.0, "mess_total": 0.0, "gas_total": 0.0,
+    amounts = {"room": 0.0, "mess_total": 0.0, "gas_total": 0.0, "misc_total": 0.0,
                "room_charges": 0.0, "other_mess_charges": 0.0}
     # Preview must reflect the same meal scaling the invoice will apply, or the
     # Clerk Desk total shown before checkout won't match the invoice produced.
@@ -380,10 +380,16 @@ def _gather_unbilled_items(db: Session, booking_id: int, *, mess_override: float
 
     gas_total = gas_override if gas_override is not None else compute_unbilled_gas_total(
         db, attendance_rows, meal_multiplier=meal_multiplier, fallback_percentage=_gas_percentage(db),
+        ala_carte_orders=ala_carte_orders,
     )
     if gas_total > 0:
         mess_items.append(InvoiceItemCreate(description="Sui Gas Charges on Messing", quantity=1, unit_price=gas_total, component_key="gas_total"))
     amounts["gas_total"] = gas_total
+    # Miscellaneous: a flat % of all food (cooked or not) - see mess_charge_calc.
+    misc_total = misc_charge(db, mess_total)
+    if misc_total > 0:
+        mess_items.append(InvoiceItemCreate(description="Miscellaneous Charges", quantity=1, unit_price=misc_total, component_key="misc_total"))
+    amounts["misc_total"] = misc_total
 
     charge_rows = db.query(BookingCharge).filter(
         BookingCharge.booking_id == booking_id, BookingCharge.invoiced_at.is_(None),
@@ -445,7 +451,7 @@ def _running_balance_payload(db: Session, booking: Booking) -> dict:
     room_items = [] if room_billed else gathered["room_items"]
     mess_items = [] if mess_billed else gathered["mess_items"]
     room_bill = 0.0 if room_billed else amounts["room"] + amounts["room_charges"]
-    mess_bill = 0.0 if mess_billed else amounts["mess_total"] + amounts["gas_total"] + amounts["other_mess_charges"]
+    mess_bill = 0.0 if mess_billed else amounts["mess_total"] + amounts["gas_total"] + amounts["misc_total"] + amounts["other_mess_charges"]
     # Online bookings pay the room charge in full in advance - netted out of
     # the preview here (capped at what's actually owed) so this preview stays
     # equal to what instant-checkout will actually charge/credit; the same
@@ -471,7 +477,7 @@ def _running_balance_payload(db: Session, booking: Booking) -> dict:
     booking_finalizer = db.query(User).filter(User.id == booking.booking_finalized_by).first() if booking.booking_finalized_by else None
     return {
         "room_amount": amounts["room"], "mess_charge_amount": amounts["mess_total"],
-        "gas_charge_amount": amounts["gas_total"],
+        "gas_charge_amount": amounts["gas_total"], "misc_charge_amount": amounts["misc_total"],
         "room_charges_amount": amounts["room_charges"], "other_mess_charges_amount": amounts["other_mess_charges"],
         "room_bill_total": room_bill, "mess_bill_total": mess_bill,
         "room_items": [preview(i) for i in room_items],
@@ -504,11 +510,11 @@ async def running_balance(booking_id: int, db: Session = Depends(get_db), curren
 def _gather_walkin_items(db: Session, guest: Guest, *, mess_override: float = None, gas_override: float = None):
     """Everything not yet invoiced for a standalone walk-in guest, consolidated
     the same way as _gather_unbilled_items: one "Extra Messing" line (a
-    walk-in has no ala-carte - KitchenOrder carries no guest_id, only routine
-    MealAttendance) and one "Sui Gas Charges on Messing" line."""
+    walk-in's routine meals + special orders from the kitchen order desk),
+    one "Sui Gas Charges on Messing" and one "Miscellaneous Charges" line."""
     mess_items, unpriced = [], []
     meal_multiplier = _walkin_meal_multiplier(db)
-    mess_total, mess_unpriced, attendance_rows, _ = compute_unbilled_mess_total(
+    mess_total, mess_unpriced, attendance_rows, ala_carte_orders = compute_unbilled_mess_total(
         db, guest_id=guest.id, meal_multiplier=meal_multiplier,
     )
     unpriced.extend(mess_unpriced)
@@ -518,12 +524,17 @@ def _gather_walkin_items(db: Session, guest: Guest, *, mess_override: float = No
 
     gas_total = gas_override if gas_override is not None else compute_unbilled_gas_total(
         db, attendance_rows, meal_multiplier=meal_multiplier, fallback_percentage=_gas_percentage(db),
+        ala_carte_orders=ala_carte_orders,
     )
     if gas_total > 0:
         mess_items.append(InvoiceItemCreate(description="Sui Gas Charges on Messing", quantity=1, unit_price=gas_total))
+    misc_total = misc_charge(db, mess_total)
+    if misc_total > 0:
+        mess_items.append(InvoiceItemCreate(description="Miscellaneous Charges", quantity=1, unit_price=misc_total))
 
     return {"mess_items": mess_items, "unpriced": unpriced, "attendance_rows": attendance_rows,
-            "mess_total": mess_total, "gas_total": gas_total}
+            "ala_carte_orders": ala_carte_orders,
+            "mess_total": mess_total, "gas_total": gas_total, "misc_total": misc_total}
 
 
 def _guest_bill_header(guest: Guest) -> dict:
@@ -549,7 +560,7 @@ def _guest_running_balance_payload(db: Session, guest: Guest) -> dict:
     ).all()
     mess_billed = any(inv.bill_type == "mess" for inv in invoices)
     mess_items = [] if mess_billed else gathered["mess_items"]
-    mess_bill = 0.0 if mess_billed else gathered["mess_total"] + gathered["gas_total"]
+    mess_bill = 0.0 if mess_billed else gathered["mess_total"] + gathered["gas_total"] + gathered["misc_total"]
     outstanding = sum(float(i.total_amount) - float(i.amount_paid) for i in invoices)
     preview = lambda item: {  # noqa: E731
         "description": item.description,
@@ -557,7 +568,7 @@ def _guest_running_balance_payload(db: Session, guest: Guest) -> dict:
     }
     return {
         "room_amount": 0.0, "mess_charge_amount": gathered["mess_total"],
-        "gas_charge_amount": gathered["gas_total"], "room_charges_amount": 0.0, "other_mess_charges_amount": 0.0,
+        "gas_charge_amount": gathered["gas_total"], "misc_charge_amount": gathered["misc_total"], "room_charges_amount": 0.0, "other_mess_charges_amount": 0.0,
         "room_bill_total": 0.0, "mess_bill_total": mess_bill,
         "room_items": [], "mess_items": [preview(i) for i in mess_items],
         "total": mess_bill, "outstanding_invoices": outstanding,
@@ -604,6 +615,8 @@ async def generate_guest_mess_bill(
     now = datetime.utcnow()
     for a in gathered["attendance_rows"]:
         a.invoiced_at = now
+    for o in gathered["ala_carte_orders"]:
+        o.invoiced_at = now
     db.commit()
     log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "invoices", invoice.id,
               after_state=serialize_model(invoice), ip_address=request.client.host)
@@ -629,10 +642,14 @@ async def mess_only_desk(db: Session = Depends(get_db), current_user=Depends(get
     # (a checked-in guest bills through checkout, not here).
     checked_in_guest_ids = {gid for (gid,) in db.query(Booking.guest_id).filter(
         Booking.status == "checked_in", Booking.guest_id.isnot(None)).all()}
-    guest_ids = {gid for (gid,) in db.query(MealAttendance.guest_id).filter(
+    guest_ids = ({gid for (gid,) in db.query(MealAttendance.guest_id).filter(
         MealAttendance.guest_id.isnot(None), MealAttendance.invoiced_at.is_(None),
         MealAttendance.status.in_(["booked", "attended", "no_show"]),
-    ).all()} - checked_in_guest_ids
+    ).all()} | {gid for (gid,) in db.query(KitchenOrder.guest_id).filter(
+        # special orders taken on the kitchen order desk for a walk-in
+        KitchenOrder.guest_id.isnot(None), KitchenOrder.is_ala_carte == True,
+        KitchenOrder.status == "served", KitchenOrder.invoiced_at.is_(None),
+    ).all()}) - checked_in_guest_ids
     guests = db.query(Guest).filter(Guest.id.in_(guest_ids)).all() if guest_ids else []
 
     items = []
@@ -640,9 +657,12 @@ async def mess_only_desk(db: Session = Depends(get_db), current_user=Depends(get
         bal = _guest_running_balance_payload(db, g)
         if bal["mess_bill_total"] <= 0.01 and not bal["unpriced_items"]:
             continue  # nothing priced to bill
+        sent = db.query(KitchenBillHandoff).filter(KitchenBillHandoff.guest_id == g.id).order_by(KitchenBillHandoff.sent_at.desc()).first()
         items.append({
             "id": g.id, "guest_name": g.full_name, "rank": None,
             "room_number": None, "status": "walk_in", "balance": bal,
+            # The kitchen's "send bill to clerk" - their food tab is closed.
+            "kitchen_sent_at": sent.sent_at if sent else None,
         })
 
     # Event invoices are also guest_id-linked (no booking) but aren't a walk-in

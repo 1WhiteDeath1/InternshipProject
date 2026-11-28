@@ -92,7 +92,7 @@ def assemble_rows(*, entries: list[dict], last_debit_balance: float, credits: fl
 # reports/summary's room-vs-mess income split honest.
 MESS_SIDE_HEADS = {
     "Messing attendance", "Table Money", "Extra Messing", "Bar", "Tea Bar EME Dte",
-    "Sui Gas Charges on Messing / Extra Messing",
+    "Sui Gas Charges on Messing / Extra Messing", "Miscellaneous Charges",
 }
 
 # Checkout-generated room component descriptions look like

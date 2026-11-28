@@ -167,7 +167,8 @@ def _mess_bill_lines(bill: MessBill) -> list[dict]:
         {"label": "Messing attendance", "note": f"{bill.man_days} days @ Rs {float(bill.per_head_rate or 0):,.0f}/day", "amount": float(bill.base_menu_amount or 0)},
         {"label": "Extra Messing (guest meals)", "note": None, "amount": float(bill.extra_meals_amount or 0)},
         {"label": "Extra Messing (special orders)", "note": None, "amount": float(bill.ala_carte_amount or 0)},
-        {"label": "Sui Gas Charges on Messing", "note": None, "amount": float(bill.gas_amount or 0)},
+        {"label": "Sui Gas Charges on Messing", "note": "on cooked food", "amount": float(bill.gas_amount or 0)},
+        {"label": "Miscellaneous Charges", "note": "on all food", "amount": float(bill.misc_amount or 0)},
         {"label": "Guest Room / HRA Charges", "note": None, "amount": float(bill.stay_amount or 0)},
     ]
     lines += [{"label": c.head, "note": c.reason, "amount": float(c.amount)} for c in bill.charges]
@@ -710,6 +711,7 @@ async def get_sheet(invoice_ids: str = "", mess_bill_id: int = 0, db: Session = 
              "editable": False, "description": "Guest meals + special orders (from Kitchen)"},
             {"key": "f:stay_amount", "head": "Guest Room Charges", "amount": float(bill.stay_amount or 0), "editable": True, "description": None},
             {"key": "f:gas_amount", "head": "Sui Gas Charges on Messing / Extra Messing", "amount": float(bill.gas_amount or 0), "editable": True, "description": None},
+            {"key": "f:misc_amount", "head": "Miscellaneous Charges", "amount": float(bill.misc_amount or 0), "editable": True, "description": "on all food"},
         ]
         for c in db.query(MessBillCharge).filter(MessBillCharge.mess_bill_id == bill.id).order_by(MessBillCharge.id).all():
             lines.append({"key": f"c:{c.id}", "head": c.head, "description": c.reason, "amount": float(c.amount), "editable": True})
@@ -834,7 +836,7 @@ async def save_sheet(data: SheetSave, request: Request, db: Session = Depends(ge
         charges = {c.id: c for c in db.query(MessBillCharge).filter(MessBillCharge.mess_bill_id == bill.id).all()}
         for ln in data.lines:
             head = ln.head.strip()
-            if ln.key in ("f:base_menu_amount", "f:stay_amount", "f:gas_amount"):
+            if ln.key in ("f:base_menu_amount", "f:stay_amount", "f:gas_amount", "f:misc_amount"):
                 field = ln.key[2:]
                 old = float(getattr(bill, field) or 0)
                 if abs(old - ln.amount) > 0.005:

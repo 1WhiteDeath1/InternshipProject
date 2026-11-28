@@ -53,6 +53,8 @@ export function ChargesTab() {
   const [gasRate, setGasRate] = useState<GasRate>({ percentage: 0, updated_at: null });
   const [gasRateInput, setGasRateInput] = useState('');
   const [ratesOpen, setRatesOpen] = useState(false);
+  const [miscInput, setMiscInput] = useState('');
+  const [miscRate, setMiscRate] = useState(5);
 
   const [breakdownTarget, setBreakdownTarget] = useState<OverviewRow | null>(null);
   const [specialPreset, setSpecialPreset] = useState<SpecialOrderPreset | null>(null);
@@ -77,6 +79,8 @@ export function ChargesTab() {
       const res = await api.get('/kitchen/gas-rate');
       setGasRate(res.data);
       setGasRateInput(String(res.data.percentage));
+      const misc = await api.get('/kitchen/misc-rate');
+      setMiscRate(misc.data.percentage); setMiscInput(String(misc.data.percentage));
     } catch { /* view/edit both permission-gated */ }
   }, []);
 
@@ -116,7 +120,9 @@ export function ChargesTab() {
     if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) { toast.error('Enter a percentage between 0 and 100'); return; }
     try {
       await api.put('/kitchen/gas-rate', { percentage });
-      toast.success('Gas charge percentage updated');
+      const misc = Number(miscInput);
+      if (Number.isFinite(misc) && misc >= 0 && misc <= 100 && misc !== miscRate) await api.put('/kitchen/misc-rate', { percentage: misc });
+      toast.success('Rates updated');
       fetchGasRate();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update the rate')); }
   };
@@ -254,21 +260,24 @@ export function ChargesTab() {
         <div>
           <button type="button" onClick={() => setRatesOpen(o => !o)}
             className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1.5">
-            <Flame size={14} /> Gas charge fallback rate ({gasRate.percentage}%)
+            <Flame size={14} /> Charge rates — gas {gasRate.percentage}% of cooked food · misc {miscRate}% of all food
           </button>
           {ratesOpen && (
             <Card className="mt-2">
               <CardContent className="p-4 space-y-2 max-w-md">
                 <p className="text-xs text-muted-foreground">
-                  Only used for a dish with no gas charge of its own. Set a dish's real gas amount from the
-                  <Fuel size={12} className="inline mx-1" />icon on the Meals board and this is ignored for it.
+                  Gas is charged on cooked food only (tick dishes cooked / not cooked on the Menu tab). A dish's gas can still be
+                  set by hand for one meal from the <Fuel size={12} className="inline mx-1" />icon on the Meals board.
                 </p>
-                <Label>Gas charge (% of food)</Label>
-                <div className="flex gap-1.5">
-                  <Input type="number" min={0} max={100} disabled={!canEditRates}
-                    value={gasRateInput} onChange={e => setGasRateInput(e.target.value.replace(/^0+(?=\d)/, ''))} />
-                  {canEditRates && <Button size="sm" onClick={handleSaveGasRate}>Save</Button>}
+                <div className="grid grid-cols-2 gap-2">
+                  <div><Label>Gas (% of cooked food)</Label>
+                    <Input type="number" min={0} max={100} disabled={!canEditRates}
+                      value={gasRateInput} onChange={e => setGasRateInput(e.target.value.replace(/^0+(?=\d)/, ''))} /></div>
+                  <div><Label>Misc (% of all food)</Label>
+                    <Input type="number" min={0} max={100} disabled={!canEditRates}
+                      value={miscInput} onChange={e => setMiscInput(e.target.value.replace(/^0+(?=\d)/, ''))} /></div>
                 </div>
+                {canEditRates && <Button size="sm" onClick={handleSaveGasRate}>Save rates</Button>}
               </CardContent>
             </Card>
           )}

@@ -21,6 +21,9 @@ class MenuItem(Base):
     meal_type = Column(Enum(MealType), nullable=False)
     day_of_week = Column(String(10), nullable=True)  # monday..sunday, or null
     price = Column(Numeric(12, 2), nullable=False, default=0)  # editable estimate, not a costed figure
+    # Gas (Sui Gas Charges on Messing) is only charged on food that's
+    # actually cooked - salads, fruit, bought-in items carry none.
+    is_cooked = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -145,7 +148,53 @@ class KitchenOrder(Base):
     cooking_started_at = Column(DateTime, nullable=True)  # set the instant status -> "cooking"
     escalated_at = Column(DateTime, nullable=True)  # idempotency guard: >15min-overdue admin alert posted once
     invoiced_at = Column(DateTime, nullable=True)  # set once pulled into a MessBill/Invoice, guards double-billing
+    # --- Order desk fields ---
+    # A special order that isn't on the menu: menu_item_id points at the
+    # hidden placeholder item (SPECIAL_ORDER_ITEM_NAME) and these carry the
+    # real dish name and whether it was cooked (drives gas).
+    custom_name = Column(String(200), nullable=True)
+    is_cooked = Column(Boolean, nullable=True)  # null = use MenuItem.is_cooked
+    # Price per portion frozen when the order was taken (menu or custom
+    # price), so a later menu price change never re-prices a placed order.
+    # Null on orders placed before this existed - those fall back to the
+    # live menu price.
+    unit_price = Column(Numeric(12, 2), nullable=True)
+    # A standalone walk-in (no room) ordering - Guest identity.
+    guest_id = Column(Integer, ForeignKey("guests.id"), nullable=True)
 
     menu_item = relationship("MenuItem")
     member = relationship("Member")
     booking = relationship("Booking")
+    guest = relationship("Guest")
+
+    @property
+    def dish_name(self) -> str:
+        return self.custom_name or (self.menu_item.name if self.menu_item else "item")
+
+
+# Hidden, inactive menu row every off-menu special order points at (the
+# order's custom_name holds the real dish) - keeps menu_item_id NOT NULL.
+SPECIAL_ORDER_ITEM_NAME = "__special_order__"
+
+
+class KitchenBillHandoff(Base):
+    """The kitchen telling the Clerk "this customer's food bill is final" -
+    the kitchen-side mirror of Booking NCO's finalize stamp, for every kind
+    of customer: a room guest (booking_id - also stamps
+    Booking.kitchen_finalized_at), a walk-in (guest_id) or a member for one
+    billing month (member_id + month/year). Totals are a snapshot of what
+    the kitchen saw when it sent; the Clerk's bill still computes live."""
+    __tablename__ = "kitchen_bill_handoffs"
+
+    id = Column(Integer, primary_key=True)
+    booking_id = Column(Integer, ForeignKey("bookings.id"), nullable=True)
+    guest_id = Column(Integer, ForeignKey("guests.id"), nullable=True)
+    member_id = Column(Integer, ForeignKey("members.id"), nullable=True)
+    month = Column(Integer, nullable=True)
+    year = Column(Integer, nullable=True)
+    food_total = Column(Numeric(12, 2), default=0)
+    gas_total = Column(Numeric(12, 2), default=0)
+    misc_total = Column(Numeric(12, 2), default=0)
+    note = Column(Text, nullable=True)
+    sent_by = Column(Integer, ForeignKey("users.id"))
+    sent_at = Column(DateTime, default=datetime.utcnow)

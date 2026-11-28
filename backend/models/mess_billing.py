@@ -23,6 +23,10 @@ class MessBill(Base):
     # generate_bills, editable via correct_mess_bill_field like base_menu_amount/
     # stay_amount (replaces the old read-only "% of Extra Messing" estimate).
     gas_amount = Column(Numeric(12, 2), default=0)
+    # Miscellaneous charge: a flat percentage (setting
+    # mess_misc_charge_percentage, default 5) of all the period's food -
+    # messing + guest meals + special orders.
+    misc_amount = Column(Numeric(12, 2), default=0)
     applied_discount_rate = Column(Numeric(4, 2), default=0)
     discount_amount = Column(Numeric(12, 2), default=0)
     discount_approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)

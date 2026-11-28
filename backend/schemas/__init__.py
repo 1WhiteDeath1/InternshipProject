@@ -26,6 +26,7 @@ from backend.schemas.inventory import (
 from backend.schemas.kitchen import (
     MenuItemOut, MenuItemProposal, MenuItemEditRequestOut, EditRequestReject,
     KitchenOrderCreate, KitchenOrderOut, KitchenOrderPrepareRequest, DishPricingSet,
+    WalkInCreate, KitchenHandoffCreate, MenuCookedUpdate, MiscRateUpdate,
     MealBoardPerson, CopyLastMealRequest,
     GasChargeRateOut, GasChargeRateUpdate, GasChargeRateHistoryOut, MessChargeOverviewRow, OrderHistoryRow,
 )
@@ -83,6 +84,7 @@ from backend.schemas.directives import DirectiveCreate, DirectiveOut
 from backend.schemas.accounts import BillRef, SettlementPart, SettlementCreate, SheetLine, SheetSave, TemplateRow, BillTemplateSave
 
 __all__ = [
+    "WalkInCreate", "KitchenHandoffCreate", "MenuCookedUpdate", "MiscRateUpdate",
     "BillRef", "SettlementPart", "SettlementCreate", "SheetLine", "SheetSave", "TemplateRow", "BillTemplateSave",
     "Token", "LoginRequest", "PasswordChange",
     "DashboardStats", "TrendData", "PaginatedResponse", "ExportRequest", "ImportPreview", "ImportResult",

@@ -16,7 +16,7 @@ from backend.models.alerts import Alert
 from backend.models.inventory import (
     InventoryCategory, InventoryItem, StockBatch, StockMovement, WasteLog, CycleCount,
 )
-from backend.models.kitchen import MenuItem, MenuItemEditRequest, GasChargeRate, GasChargeRateHistory, MealGasCharge, KitchenOrder
+from backend.models.kitchen import MenuItem, MenuItemEditRequest, GasChargeRate, GasChargeRateHistory, MealGasCharge, KitchenOrder, KitchenBillHandoff, SPECIAL_ORDER_ITEM_NAME
 from backend.models.procurement import Vendor
 from backend.models.rooms import Room, Attendant, RoomPhoto, AttendantDutyLog
 from backend.models.rates import (
@@ -35,6 +35,7 @@ from backend.models.directives import Directive
 from backend.models.accounts import PaymentReceipt, CustomerCredit, BillTemplate
 
 __all__ = [
+    "KitchenBillHandoff", "SPECIAL_ORDER_ITEM_NAME",
     "PaymentReceipt", "CustomerCredit", "BillTemplate",
     "UserStatus", "BookingStatus", "RoomStatus", "RoomType", "InvoiceStatus",
     "WasteCategory", "AlertSeverity", "AlertStatus", "AuditAction",
