@@ -34,6 +34,7 @@ from backend.services.mess_charge_calc import (
 )
 from backend.services.master_bill import assemble_rows, MASTER_BILL_PRESET_HEADS
 from backend.services.ledger import ag_branch_fee, ag_branch_pct, PAYMENT_METHOD_CREDIT
+from backend.services.income import period_income
 from backend.models import MessBill, MessBillPayment, CustomerCredit, Member, KitchenBillHandoff
 
 logger = get_logger("app")
@@ -1761,10 +1762,11 @@ async def billing_report_summary(period: str = Query("month", pattern="^(month|y
     billed = [inv for inv in invoices if inv.status.value in ("issued", "partially_paid", "paid")]
     voided = [inv for inv in invoices if inv.status.value == "void"]
 
-    room_revenue = sum(float(inv.total_amount) for inv in billed if inv.bill_type == "room")
-    mess_revenue = sum(float(inv.total_amount) for inv in billed if inv.bill_type == "mess")
-    total_revenue = sum(float(inv.total_amount) for inv in billed)
-    other_revenue = round(total_revenue - room_revenue - mess_revenue, 2)
+    # Shared definition (services/income.py): guest bills incl. part-paid,
+    # plus members' monthly bills (room/HRA -> room, the rest -> mess).
+    income = period_income(db, start, end, invoice_date_field="issue_date")
+    room_revenue, mess_revenue, total_revenue = income["room"], income["mess"], income["total"]
+    other_revenue = income["other"]
     discounts_total = sum(float(inv.discount) for inv in invoices if inv.discount)
 
     today = date.today()
@@ -1814,6 +1816,7 @@ async def billing_report_summary(period: str = Query("month", pattern="^(month|y
             "waste": round(waste_cost, 2),
         },
         "other_revenue": max(other_revenue, 0.0),
+        "member_revenue": income["members"],
         "total_revenue": round(total_revenue, 2),
         "invoice_count": len(billed),
         "discounts_total": round(discounts_total, 2),
