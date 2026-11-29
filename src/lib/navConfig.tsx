@@ -74,6 +74,9 @@ export const navItems: NavItem[] = [
   // --- Kitchen & stock operations (Kitchen NCO) ---
   { path: '/kitchen', label: 'Kitchen', icon: ChefHat, feature: 'kitchen_module', requiredPermission: { module: 'kitchen', action: 'view' }, group: 'Kitchen & Stock' },
   { path: '/stock', label: 'Inventory & Procurement', icon: Package, feature: null, requiredPermission: { module: 'inventory', action: 'view' }, group: 'Kitchen & Stock' },
+  // Read-only Stores page for Manager/Deputy Manager (stores_overview:view) -
+  // the stock counterpart of the Rooms page below; never unlocks /stock.
+  { path: '/stores-overview', label: 'Stores', icon: Package, feature: null, requiredPermission: { module: 'stores_overview', action: 'view' }, group: 'Kitchen & Stock' },
   // No separate Attendance entry: marking who's eating and cooking for them
   // is one task, so it lives on Kitchen's Meals board. /attendance redirects
   // there (see App.tsx).

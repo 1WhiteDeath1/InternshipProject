@@ -54,6 +54,11 @@ _ROLE_PERMISSIONS = {
         # so granting it can never also unlock Booking NCO's write-capable
         # Bookings page (see the comment above).
         "rooms_overview": "V",
+        # Same idea for stores: the read-only Stores page (src/pages/
+        # StoresOverview.tsx) - stock levels, price trends, purchases, waste
+        # and counts - without inventory:view, which would surface Kitchen
+        # NCO's operational Inventory & Procurement page.
+        "stores_overview": "V",
         # Policy: rate cards are a management decision; menu changes are
         # Kitchen NCO-proposed but Manager approves ("A" only, same narrow-
         # slice pattern as billing corrections above). Mess/Gas charge rates
@@ -78,8 +83,8 @@ _ROLE_PERMISSIONS = {
     "Deputy Manager": {
         "reports": "V",
         "procurement": "V",
-        # Same read-only Rooms page as Manager - see that role's comment.
-        "rooms_overview": "V",
+        # Same read-only Rooms and Stores pages as Manager - see that role's comment.
+        "rooms_overview": "V", "stores_overview": "V",
         "tariffs": "V", "womens_bloc_rates": "VE", "menu": "A", "mess_rates": "V",
         "settings": "VE", "features": "VE", "backup": "VC", "branding": "VE",
         # Owns hall/function event bookings end-to-end: creates them, sets

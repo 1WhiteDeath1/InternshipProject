@@ -12,6 +12,7 @@ import Dashboard from '@/pages/Dashboard';
 import StockManagement from '@/pages/StockManagement';
 import Bookings from '@/pages/Bookings';
 import RoomsOverview from '@/pages/RoomsOverview';
+import StoresOverview from '@/pages/StoresOverview';
 import CustomerBilling from '@/pages/CustomerBilling';
 import ClerkDeskLayout from '@/pages/clerk-desk/ClerkDeskLayout';
 import ClerkLiveGuests from '@/pages/clerk-desk/LiveGuests';
@@ -58,6 +59,7 @@ function App() {
                 <Route path="/stock" element={<RequirePermission item={navItemByPath('/stock')}><StockManagement /></RequirePermission>} />
                 <Route path="/bookings" element={<RequirePermission item={navItemByPath('/bookings')}><Bookings /></RequirePermission>} />
                 <Route path="/rooms-overview" element={<RequirePermission item={navItemByPath('/rooms-overview')}><RoomsOverview /></RequirePermission>} />
+                <Route path="/stores-overview" element={<RequirePermission item={navItemByPath('/stores-overview')}><StoresOverview /></RequirePermission>} />
                 <Route path="/billing" element={<RequirePermission item={navItemByPath('/billing')}><CustomerBilling /></RequirePermission>} />
                 <Route path="/clerk-desk" element={<RequirePermission item={navItemByPath('/clerk-desk')}><ClerkDeskLayout /></RequirePermission>}>
                   <Route index element={<Navigate to="live" replace />} />

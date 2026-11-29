@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { ResizableDialog, statCols } from '@/components/dashboard/ResizableDialog';
 import { Package, AlertTriangle, TrendingUp, Clock, Search } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
+import { PriceTrends } from '@/components/stores/PriceTrends';
 
 /* The Manager's read-only window into stores. Manager deliberately has no
    inventory:view (see access.py) - this is the oversight version: the card
@@ -18,7 +19,7 @@ interface Item {
   status: 'out' | 'low' | 'ok'; value: number; last_cost: number; prev_cost: number | null; price_change_pct: number | null;
   last_received: string | null; last_vendor: string | null; received_30d: number; expiring_qty: number;
 }
-interface StockDetail {
+export interface StockDetail {
   kpis: {
     inventory_value: number; month_spend: number; spend_30d: number; items_total: number; low_count: number; out_count: number;
     expiring_count: number; price_rises: number; waste_month: number; waste_pct_of_spend: number | null; count_variances: number;
@@ -31,7 +32,7 @@ interface StockDetail {
   counts: { date: string; item: string; unit: string; expected: number; actual: number; variance: number; variance_pct: number | null; status: string }[];
 }
 
-type Tab = 'attention' | 'items' | 'purchases' | 'waste';
+type Tab = 'attention' | 'items' | 'prices' | 'purchases' | 'waste';
 const fmtD = (d: string | null) => d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '—';
 const qty = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2);
 const STATUS: Record<Item['status'], { label: string; cls: string }> = {
@@ -46,7 +47,9 @@ function Change({ pct }: { pct: number | null }) {
   return <span className={`font-mono text-xs font-semibold ${up ? (pct >= 10 ? 'text-red-600' : 'text-amber-600') : 'text-emerald-600'}`}>{up ? '▲' : '▼'} {Math.abs(pct)}%</span>;
 }
 
-function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: () => void; data: StockDetail | null }) {
+/** The stores overview content - shared by the dashboard popup and the
+    Manager's Stores page (src/pages/StoresOverview.tsx). */
+export function StockDetailBody({ data, bucket }: { data: StockDetail; bucket: 'sm' | 'md' | 'lg' }) {
   const [tab, setTab] = useState<Tab>('attention');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'out' | 'low' | 'ok'>('all');
@@ -57,7 +60,6 @@ function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: ()
       .sort((a, b) => ({ out: 0, low: 1, ok: 2 }[a.status] - { out: 0, low: 1, ok: 2 }[b.status]) || b.value - a.value);
   }, [data, search, statusFilter]);
 
-  if (!data) return null;
   const k = data.kpis;
   const needs = data.items.filter(i => i.status !== 'ok');
   const rises = data.items.filter(i => (i.price_change_pct ?? 0) >= 10);
@@ -65,6 +67,7 @@ function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: ()
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: 'attention', label: 'Needs attention', badge: needs.length + data.expiring.length + rises.length + variances.length },
     { id: 'items', label: `All items (${k.items_total})` },
+    { id: 'prices', label: 'Price trends' },
     { id: 'purchases', label: 'Purchases' },
     { id: 'waste', label: 'Waste & counts' },
   ];
@@ -72,9 +75,6 @@ function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: ()
   const td = 'px-2 py-1.5';
 
   return (
-    <ResizableDialog open={open} onClose={onClose} storageKey="stock-overview" defaultWidth={920} defaultHeight={700}
-      title={<><Package size={20} /> Stores — overview</>}>
-      {({ bucket }) => (
         <div className="space-y-4">
           <div className={`grid gap-2 ${statCols(bucket, 4)}`}>
             {[
@@ -179,6 +179,8 @@ function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: ()
             </div>
           )}
 
+          {tab === 'prices' && <PriceTrends compact={bucket !== 'lg'} />}
+
           {tab === 'purchases' && (
             <div className={bucket === 'lg' ? 'grid grid-cols-[1fr_260px] gap-4' : 'space-y-4'}>
               <div className="overflow-x-auto rounded-md border">
@@ -243,7 +245,15 @@ function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: ()
             </div>
           )}
         </div>
-      )}
+  );
+}
+
+function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: () => void; data: StockDetail | null }) {
+  if (!data) return null;
+  return (
+    <ResizableDialog open={open} onClose={onClose} storageKey="stock-overview" defaultWidth={920} defaultHeight={700}
+      title={<><Package size={20} /> Stores — overview</>}>
+      {({ bucket }) => <StockDetailBody data={data} bucket={bucket} />}
     </ResizableDialog>
   );
 }

@@ -6,7 +6,7 @@ helper so /export can reuse the exact same numbers it renders on screen,
 rather than recomputing them a second, divergent way."""
 import io
 from datetime import datetime, date, timedelta
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -19,7 +19,7 @@ from backend.models import (
     IncidentReport, MealAttendance, AttendanceStatus, MessBill, MessBillStatus,
     Member, MemberStatus, InvoiceEditRequest, MenuItemEditRequest, EditRequestStatus,
 )
-from backend.auth import PermissionChecker
+from backend.auth import PermissionChecker, get_current_user, check_permission
 from backend.services.income import period_income, period_cost, outstanding_receivables
 
 router = APIRouter()
@@ -459,8 +459,52 @@ async def stock_overview(db: Session = Depends(get_db), current_user=Depends(Per
     }
 
 
+def _stores_viewer(current_user=Depends(get_current_user)):
+    """reports:view (the dashboard card) or stores_overview:view (the
+    read-only Stores page) - neither grants the operational inventory module."""
+    if not (check_permission(current_user, "reports", "view") or check_permission(current_user, "stores_overview", "view")):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    return current_user
+
+
+@router.get("/stock-prices")
+async def stock_prices(days: int = Query(180, ge=30, le=730), db: Session = Depends(get_db), current_user=Depends(_stores_viewer)):
+    """Purchase-price history per stock item over the window - every intake
+    batch's unit cost, date, supplier and quantity - for the price
+    fluctuation chart, plus per-item min / max / average / latest and the
+    latest price's change against the window average and the first price."""
+    since = datetime.utcnow() - timedelta(days=days)
+    from backend.models import Vendor
+    vendors = {v.id: v.name for v in db.query(Vendor).all()}
+    items = {i.id: i for i in db.query(InventoryItem).all()}
+    rows = db.query(StockBatch).filter(StockBatch.created_at >= since, StockBatch.unit_cost > 0).order_by(StockBatch.created_at).all()
+    series: dict[int, list] = {}
+    for b in rows:
+        series.setdefault(b.item_id, []).append({
+            "date": b.created_at, "unit_cost": float(b.unit_cost), "quantity": b.quantity,
+            "vendor": vendors.get(b.vendor_id) if b.vendor_id else None,
+        })
+    out = []
+    for iid, pts in series.items():
+        it = items.get(iid)
+        costs = [p["unit_cost"] for p in pts]
+        avg = sum(costs) / len(costs)
+        latest, first = costs[-1], costs[0]
+        out.append({
+            "item_id": iid, "name": it.name if it else f"Item {iid}", "unit": it.unit if it else "",
+            "points": pts, "purchases": len(pts),
+            "min": round(min(costs), 2), "max": round(max(costs), 2), "avg": round(avg, 2), "latest": round(latest, 2),
+            "vs_avg_pct": round((latest - avg) / avg * 100, 1) if avg else None,
+            "vs_first_pct": round((latest - first) / first * 100, 1) if first else None,
+            "swing_pct": round((max(costs) - min(costs)) / min(costs) * 100, 1) if min(costs) else None,
+        })
+    # Most volatile first - that's what a manager wants to look at.
+    out.sort(key=lambda r: (-(r["swing_pct"] or 0), -r["purchases"], r["name"]))
+    return {"days": days, "items": out}
+
+
 @router.get("/stock-detail")
-async def stock_detail(db: Session = Depends(get_db), current_user=Depends(PermissionChecker("reports", "view"))):
+async def stock_detail(db: Session = Depends(get_db), current_user=Depends(_stores_viewer)):
     """The Manager's full, read-only picture of stores - everything the
     Kitchen NCO's Inventory page knows, summarised for oversight, without
     granting inventory:view (see access.py): every item's level/value/status
