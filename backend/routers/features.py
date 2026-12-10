@@ -39,6 +39,7 @@ DEFAULT_FEATURES = [
     FeatureFlag(key="mess_billing", name="Mess Billing", description="Communal per-head mess bill generation for members", department="Mess", enabled=True),
     FeatureFlag(key="kitchen_module", name="Kitchen Module", description="Menu management and kitchen production orders", department="Mess", enabled=True),
     FeatureFlag(key="clerk_desk", name="Clerk Desk", description="Front-desk guest/member balance grid with Instant Checkout", department="Billing", enabled=True),
+    FeatureFlag(key="dashboard_widgets", name="Customizable Dashboard", description="Widget-based dashboard each account can arrange; turn off to fall back to the fixed role dashboards", department="System", enabled=True),
 ]
 
 

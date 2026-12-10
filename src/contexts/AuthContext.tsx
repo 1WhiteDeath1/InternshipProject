@@ -1,18 +1,18 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import api, { setMemoryToken } from '@/lib/api';
+import api, { setMemoryToken, getActiveToken } from '@/lib/api';
 import { AuthContext, type User } from '@/contexts/auth-context';
+import { clearWidgetCache } from '@/components/dashboard/board/dataCache';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Shared terminals, not personal devices: a fresh app load only restores
-    // a session if the user ticked "Remember me" at login (persisted to
-    // localStorage). Otherwise the token lived only in memory and is already
-    // gone by the time this runs, so the app falls back to the Login page.
+    // Shared terminals, not personal devices: a session survives a refresh of
+    // the same tab (sessionStorage), and survives closing the app only if the
+    // user ticked "Remember me" at login (localStorage).
     const init = async () => {
-      const token = localStorage.getItem('token');
+      const token = getActiveToken();
       if (token) {
         try {
           const res = await api.get('/auth/me');
@@ -20,6 +20,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch {
           localStorage.removeItem('token');
           localStorage.removeItem('user');
+          setMemoryToken(null);
         }
       }
       setLoading(false);
@@ -45,6 +46,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setMemoryToken(null);
+    clearWidgetCache();
     setUser(null);
   }, []);
 

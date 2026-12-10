@@ -7,7 +7,7 @@ import { BillStatusBadge } from '@/components/BillStatusBadge';
 import { billTypeStyle } from '@/lib/billStyles';
 import { formatCurrency } from '@/lib/currency';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
-import { useClerkDesk, type UnsettledInvoice } from './context';
+import { useClerkDesk, groupUnsettled } from './context';
 
 // The settle/collect queue: every generated-but-unpaid room/mess invoice.
 // Checkout always bills everything owed in one shot (walk-ins pay room+mess
@@ -21,15 +21,7 @@ export default function Checkout() {
   const [historyBooking, setHistoryBooking] = useState<{ id: number; name: string } | null>(null);
 
   // One settle row per guest, so their room + mess bills collect in one Pay.
-  const settleGroups = useMemo(() => {
-    const groups = new Map<string, UnsettledInvoice[]>();
-    for (const inv of desk.unsettled_invoices) {
-      const key = String(inv.booking_id ?? `inv-${inv.id}`);
-      const g = groups.get(key);
-      if (g) g.push(inv); else groups.set(key, [inv]);
-    }
-    return [...groups.values()];
-  }, [desk.unsettled_invoices]);
+  const settleGroups = useMemo(() => groupUnsettled(desk.unsettled_invoices), [desk.unsettled_invoices]);
 
   return (
     <div className="space-y-6">

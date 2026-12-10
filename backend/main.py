@@ -71,6 +71,7 @@ app.include_router(routers.rate_card_router, prefix="/api/rate-card", tags=["Rat
 app.include_router(routers.directives_router, prefix="/api/directives", tags=["Directives"])
 app.include_router(routers.expenses_router, prefix="/api/expenses", tags=["Expenses"])
 app.include_router(routers.accounts_router, prefix="/api/accounts", tags=["Customer Accounts"])
+app.include_router(routers.dashboards_router, prefix="/api/dashboards", tags=["Dashboards"])
 
 @app.get("/api/health")
 async def health_check():

@@ -14,7 +14,9 @@ import { toast } from 'sonner';
 // role, password "123456" for all - deliberately trivial, demo data only.
 // Lets a client trying the app before real deployment (or a dev) jump
 // straight into any role's view without memorizing six username/password
-// pairs. Remove or gate this before shipping a build with real user data.
+// pairs. Shown only in `npm run dev`, or in a build made with
+// VITE_DEMO_LOGIN=true (a demo exe). A normal production build never shows
+// them, so nobody at a shared desk can sign in as Manager with one click.
 const QUICK_LOGINS = [
   { username: 'manager', label: 'Manager', icon: Briefcase },
   { username: 'deputy', label: 'Deputy Manager', icon: Users },
@@ -23,6 +25,7 @@ const QUICK_LOGINS = [
   { username: 'kitchen', label: 'Kitchen NCO', icon: ChefHat },
 ] as const;
 const DEMO_PASSWORD = '123456';
+const SHOW_DEMO_LOGIN = import.meta.env.DEV || import.meta.env.VITE_DEMO_LOGIN === 'true';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -114,6 +117,7 @@ export default function Login() {
             </Button>
           </form>
 
+          {SHOW_DEMO_LOGIN && (
           <div className="mt-6 pt-5 border-t border-border">
             <p className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wide mb-3">
               Quick Demo Login
@@ -134,10 +138,7 @@ export default function Login() {
               ))}
             </div>
           </div>
-
-          <p className="text-center text-xs text-muted-foreground mt-4">
-            Default supervisor: admin / admin123
-          </p>
+          )}
         </div>
       </div>
     </div>

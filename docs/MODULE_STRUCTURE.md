@@ -33,6 +33,7 @@ The domain list today:
 | `attendance` | MealAttendance | ✓ | `attendance` |
 | `mess_billing` | MessBill, GuestMealCharge | ✓ | `mess_billing` |
 | `accounts` | PaymentReceipt, CustomerCredit, BillTemplate (cross-cutting over `billing` + `mess_billing`) | ✓ | `accounts` |
+| `dashboards` | DashboardLayout, DashboardTemplate, DashboardRoleDefault (+ `services/dashboard_catalog.py`, the widget/look permission allowlist) | ✓ | `dashboards` |
 
 `models/enums.py` holds every model-layer enum in one place (shared across domains, so no domain file imports another's enum — enums are rarely touched, so this isn't a real conflict surface). `schemas/common.py` holds the genuinely cross-cutting shapes with no single domain owner (`Token`, `PaginatedResponse`, `DashboardStats`, `BrandingConfig`, etc.) plus two tiny shared validators (`_ensure_meal_type`, `_check_exactly_one_consumer`) used by both `attendance` and `mess_billing`.
 

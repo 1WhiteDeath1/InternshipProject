@@ -6,7 +6,7 @@ status (events:edit); Clerk generates the invoice once it's completed
 (clerk_desk:create, same permission that gates every other invoice-creating
 action in this app)."""
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from backend.database import get_db
@@ -64,6 +64,20 @@ def _event_out(db: Session, ev: Event) -> dict:
                    if invoiced and ev.actual_cost is not None else None),
         "created_at": ev.created_at,
     }
+
+
+def _billing_block(ev: Event) -> str | None:
+    """Why this event can't be billed yet, or None if it can.
+
+    An event is billable once it has happened: either kitchen marked it
+    completed, or its date has passed and nobody cancelled it. The second case
+    matters because prep status is often never moved to "completed" - those
+    events used to vanish from the Clerk Desk and their income was lost."""
+    if ev.status == EventStatus.CANCELLED:
+        return "This event is cancelled"
+    if ev.status != EventStatus.COMPLETED and ev.event_date > date.today():
+        return "This event hasn't taken place yet"
+    return None
 
 
 def _brief(ev: Event) -> dict:
@@ -143,10 +157,20 @@ async def events_dashboard_widget(db: Session = Depends(get_db), current_user=De
     active = db.query(Event).filter(Event.status != EventStatus.CANCELLED).order_by(Event.event_date).all()
     today_events = [e for e in active if e.event_date == today]
     upcoming_all = sorted((e for e in active if e.event_date > today), key=lambda e: e.event_date)
+    # The next 14 days, one entry per day (today first), for the dashboard's
+    # calendar-strip look - functions booked that day and their covers.
+    calendar = []
+    for offset in range(14):
+        day = today + timedelta(days=offset)
+        on_day = [e for e in active if e.event_date == day]
+        calendar.append({"date": day.isoformat(), "count": len(on_day),
+                         "covers": sum(int(e.headcount or 0) for e in on_day),
+                         "titles": [e.title for e in on_day][:3]})
     return {
         "today": [_brief(e) for e in today_events],
         "upcoming": [_brief(e) for e in upcoming_all[:3]],
         "upcoming_total": len(upcoming_all),
+        "calendar": calendar,
     }
 
 
@@ -273,15 +297,17 @@ async def add_event_billing_item(event_id: int, data: EventMenuItemCreate, reque
     Generate Bill step - gated on clerk_desk:create (not events:edit) so
     Clerk can price a completed event's bill without gaining the ability to
     touch its hall/requirements/menu at any other stage. Only usable once the
-    event is COMPLETED and not yet invoiced, matching generate-invoice's own
-    preconditions - this exists purely to feed that step."""
+    event has taken place (see _billing_block) and is not yet invoiced,
+    matching generate-invoice's own preconditions - this exists purely to
+    feed that step."""
     if not check_permission(current_user, "clerk_desk", "create"):
         raise HTTPException(status_code=403, detail="Permission denied")
     ev = db.query(Event).filter(Event.id == event_id).first()
     if not ev:
         raise HTTPException(status_code=404, detail="Event not found")
-    if ev.status != EventStatus.COMPLETED:
-        raise HTTPException(status_code=400, detail="Only a completed event's bill can be adjusted here")
+    block = _billing_block(ev)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
     if db.query(Invoice).filter(Invoice.event_id == ev.id, Invoice.status != InvoiceStatus.VOID).first():
         raise HTTPException(status_code=400, detail="This event has already been invoiced")
     mi = EventMenuItem(event_id=ev.id, dish_name=data.dish_name.strip(),
@@ -297,15 +323,17 @@ async def add_event_billing_item(event_id: int, data: EventMenuItemCreate, reque
 @router.post("/{event_id}/generate-invoice")
 async def generate_event_invoice(event_id: int, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     """Same gate as every other invoice-creating action (instant-checkout,
-    walk-in mess bill): clerk_desk:create. Requires the event to be
-    completed and not already invoiced."""
+    walk-in mess bill): clerk_desk:create. Requires the event to have taken
+    place (see _billing_block) and not already be invoiced. Billing an event
+    that was never moved to "completed" closes it as completed."""
     if not check_permission(current_user, "clerk_desk", "create"):
         raise HTTPException(status_code=403, detail="Permission denied")
     ev = db.query(Event).filter(Event.id == event_id).first()
     if not ev:
         raise HTTPException(status_code=404, detail="Event not found")
-    if ev.status != EventStatus.COMPLETED:
-        raise HTTPException(status_code=400, detail="Only a completed event can be invoiced")
+    block = _billing_block(ev)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
     if not ev.menu_items:
         raise HTTPException(status_code=400, detail="Add at least one menu item before generating an invoice")
     existing = db.query(Invoice).filter(Invoice.event_id == ev.id, Invoice.status != InvoiceStatus.VOID).first()
@@ -322,6 +350,8 @@ async def generate_event_invoice(event_id: int, request: Request, db: Session = 
         bill_type="event", status=InvoiceStatus.ISSUED, notes=f"{ev.title} - {note}", created_by=current_user.id,
     )
     db.add(invoice)
+    if ev.status != EventStatus.COMPLETED:
+        ev.status = EventStatus.COMPLETED  # it happened and is now billed: close it
     db.commit()
     db.refresh(invoice)
     invoice.invoice_number = f"INV-{datetime.utcnow().strftime('%Y%m')}-{invoice.id:05d}"

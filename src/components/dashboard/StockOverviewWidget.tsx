@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import api from '@/lib/api';
+import { useWidgetData } from '@/components/dashboard/board/dataCache';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -258,18 +259,18 @@ function StockDetailDialog({ open, onClose, data }: { open: boolean; onClose: ()
   );
 }
 
-export default function StockOverviewWidget() {
-  const [data, setData] = useState<StockDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailOpen, setDetailOpen] = useState(false);
+const fetchStockOverview = (signal: AbortSignal) => api.get('/reports/stock-detail', { signal }).then(r => r.data as StockDetail);
 
-  useEffect(() => {
-    queueMicrotask(async () => {
-      try { setData((await api.get('/reports/stock-detail')).data); }
-      catch { toast.error('Failed to load stock overview'); }
-      finally { setLoading(false); }
-    });
-  }, []);
+export default function StockOverviewWidget() {
+  // Through the dashboard's shared cache: re-mounting (e.g. leaving edit
+  // mode) reuses fresh data, and the board's once-a-minute refresh reaches it.
+  const q = useWidgetData<StockDetail>('stock-detail', fetchStockOverview, { ttl: 120_000 });
+  const data = q.data ?? null;
+  const loading = q.loading;
+  const [detailOpen, setDetailOpen] = useState(false);
+  // Toast only when nothing could be shown; a failed background refresh keeps
+  // the last good figures on screen without nagging every minute.
+  useEffect(() => { if (q.error && q.data === undefined) toast.error('Failed to load stock overview'); }, [q.error, q.data]);
 
   const k = data?.kpis;
   const flags = k ? [

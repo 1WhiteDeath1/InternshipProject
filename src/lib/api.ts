@@ -7,12 +7,25 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
-// "Remember me" unchecked: the token lives only here, for the lifetime of
-// this tab's JS runtime - never written to localStorage, so a reload or a
-// fresh tab loses it and the app falls back to the Login page.
-let memoryToken: string | null = null;
+// "Remember me" unchecked: the token is kept for this tab only, in
+// sessionStorage - never in localStorage. A refresh keeps you signed in;
+// closing the tab or window (or opening a new one) signs you out, which is
+// what shared desk PCs need.
+const SESSION_KEY = 'token';
+function readSessionToken(): string | null {
+  try { return sessionStorage.getItem(SESSION_KEY); } catch { return null; }
+}
+let memoryToken: string | null = readSessionToken();
 export function setMemoryToken(token: string | null) {
   memoryToken = token;
+  try {
+    if (token) sessionStorage.setItem(SESSION_KEY, token);
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch { /* storage blocked: the in-memory copy still works for this page */ }
+}
+/** The token this tab should use: its own session login first, then a remembered one. */
+export function getActiveToken(): string | null {
+  return memoryToken || localStorage.getItem('token');
 }
 
 export function getErrorMessage(err: unknown, fallback = 'Something went wrong'): string {
@@ -29,7 +42,7 @@ api.interceptors.request.use((config) => {
   // that's the session this tab should use even if some other tab's
   // remember-me login has since written a different token to localStorage.
   // Only a tab with no login of its own falls back to the shared/remembered one.
-  const token = memoryToken || localStorage.getItem('token');
+  const token = getActiveToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
@@ -38,14 +51,14 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      const hasToken = memoryToken || localStorage.getItem('token');
+      const hasToken = getActiveToken();
 
       // Only clear storage and force a hard redirect if a token actually existed
       // (meaning an active session expired)
       if (hasToken) {
         localStorage.removeItem('token');
         localStorage.removeItem('user');
-        memoryToken = null;
+        setMemoryToken(null);
         window.location.href = '/login';
       }
     }

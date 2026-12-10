@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '@/lib/api';
+import api, { getActiveToken } from '@/lib/api';
 
 interface BrandingConfig {
   splash_title: string;
@@ -24,7 +24,7 @@ export default function SplashScreen() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      const token = localStorage.getItem('token');
+      const token = getActiveToken();
       navigate(token ? '/dashboard' : '/login');
     }, config.splash_duration_seconds * 1000);
     return () => clearTimeout(timer);

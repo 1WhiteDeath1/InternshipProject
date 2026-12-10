@@ -25,6 +25,7 @@ import { QuickChargeModal } from '@/components/QuickChargeModal';
 import { QuickAddAttendantModal } from '@/components/QuickAddAttendantModal';
 import { QuickAddMemberModal } from '@/components/QuickAddMemberModal';
 import { QuickIncidentModal } from '@/components/QuickIncidentModal';
+import { TopBarSlotContext } from '@/components/topbar-slot';
 
 // Top-bar "fast action" shortcuts - each is a create/act-now action for one
 // module, restricted to the pages that belong to that module (matched by
@@ -193,6 +194,8 @@ export default function Layout() {
   const [quickAttendantOpen, setQuickAttendantOpen] = useState(false);
   const [quickMemberOpen, setQuickMemberOpen] = useState(false);
   const [quickIncidentOpen, setQuickIncidentOpen] = useState(false);
+  // Where the current page may put its own small top-bar actions.
+  const [topBarSlot, setTopBarSlot] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!loading && !user) navigate('/login');
@@ -269,6 +272,7 @@ export default function Layout() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+            <div ref={setTopBarSlot} className="flex items-center empty:hidden" />
             {activeQuickActions.length > 0 && (
               <div className="flex items-center gap-2">
                 {activeQuickActions.map(action => {
@@ -313,7 +317,9 @@ export default function Layout() {
 
         {/* Page Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <Outlet />
+          <TopBarSlotContext.Provider value={topBarSlot}>
+            <Outlet />
+          </TopBarSlotContext.Provider>
         </main>
       </SidebarInset>
 

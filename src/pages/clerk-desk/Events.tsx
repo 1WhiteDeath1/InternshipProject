@@ -10,6 +10,8 @@ import { toast } from 'sonner';
 import { CalendarDays, Receipt, Trash2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { BillPrintView, PaymentReceiptView } from '@/components/BillPrint';
+import { EVENT_STATUS_LABELS, isEventDueForBilling, localToday } from '@/lib/events';
+import { useClerkDesk } from './context';
 
 interface MenuItem { id: number; dish_name: string; estimated_price: number; quantity: number; }
 interface EventItem {
@@ -21,14 +23,15 @@ interface CatalogItem { id: number; name: string; price: number; is_active: bool
 interface SettleInvoice { id: number; invoice_number: string; total_amount: number; amount_paid: number; balance_due: number; }
 
 const PAYMENT_METHODS = ['Online/AG Branch', 'Bank Transfer', 'Cash Deposit'];
-const today = new Date().toISOString().slice(0, 10);
-
-/** Events ready to bill: scheduled for today or already past (overdue),
-    completed, and not yet invoiced. Generate Bill lets the Clerk price the
+/** Events ready to bill: they have taken place (marked completed, or their
+    date has passed and nobody cancelled them) and are not yet invoiced.
+    Events whose prep status was never moved to completed are listed too,
+    flagged, so their income isn't silently lost. Generate Bill lets the Clerk price the
     event either from the Kitchen menu catalog (auto-filled price) or a
     manual one-off entry - both just add an EventMenuItem via
     billing-items, then Generate Invoice sums whatever's on the event. */
 export default function ClerkEvents() {
+  const { refresh: refreshDesk } = useClerkDesk();
   const [events, setEvents] = useState<EventItem[]>([]);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,7 +58,8 @@ export default function ClerkEvents() {
     try {
       const res = await api.get('/events');
       const all: EventItem[] = res.data.items || [];
-      setEvents(all.filter(e => e.status === 'completed' && !e.invoice_id && e.event_date <= today));
+      const today = localToday();
+      setEvents(all.filter(e => isEventDueForBilling(e, today)).sort((a, b) => a.event_date.localeCompare(b.event_date)));
     } catch { toast.error('Failed to load events'); }
   };
 
@@ -108,6 +112,7 @@ export default function ClerkEvents() {
       });
       setPayAmount(String(res.data.total_amount));
       fetchEvents();
+      refreshDesk(); // tab badges: one fewer event to bill, one more bill to settle
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to generate invoice')); }
     finally { setBusy(false); }
   };
@@ -132,11 +137,11 @@ export default function ClerkEvents() {
 
   const closeSettlement = () => { setSettleInvoice(null); setBillEvent(null); setPayAmount(''); setPayVoucher(''); };
 
-  const isOverdue = (e: EventItem) => e.event_date < today;
+  const isOverdue = (e: EventItem) => e.event_date < localToday();
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">Completed events due for billing - today's or overdue, not yet invoiced.</p>
+      <p className="text-sm text-muted-foreground">Events that have taken place and aren't billed yet - oldest first. Billing an event also marks it completed.</p>
 
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
       {!loading && events.length === 0 && <p className="text-sm text-muted-foreground">Nothing to bill right now.</p>}
@@ -149,6 +154,9 @@ export default function ClerkEvents() {
                 <p className="font-bold truncate">{e.title}</p>
                 {isOverdue(e) && <Badge className="bg-red-100 text-red-800">Overdue</Badge>}
               </div>
+              {e.status !== 'completed' && (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400">Still marked {EVENT_STATUS_LABELS[e.status] ?? e.status} - check it took place before billing</p>
+              )}
               <p className="text-xs text-muted-foreground flex items-center gap-1.5"><CalendarDays size={13} /> {new Date(e.event_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })} · {e.hall_name}</p>
               <p className="text-xs text-muted-foreground">{e.guest_name} · {e.headcount} guests</p>
               <p className="text-sm font-mono">{formatCurrency(e.total_estimated_amount)}</p>

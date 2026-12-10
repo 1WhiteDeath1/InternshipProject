@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api, { getErrorMessage } from '@/lib/api';
+import { useWidgetData } from '@/components/dashboard/board/dataCache';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { ResizableDialog } from '@/components/dashboard/ResizableDialog';
@@ -90,19 +91,19 @@ function EventsDetailDialog({ open, onClose }: { open: boolean; onClose: () => v
   );
 }
 
+const fetchEvents = (signal: AbortSignal) => api.get('/events/dashboard-widget', { signal }).then(r => r.data as WidgetData);
+
 export default function EventsWidget() {
   const navigate = useNavigate();
-  const [data, setData] = useState<WidgetData | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Through the dashboard's shared cache: re-mounting (e.g. leaving edit
+  // mode) reuses fresh data, and the board's once-a-minute refresh reaches it.
+  const q = useWidgetData<WidgetData>('events-widget', fetchEvents, { ttl: 60_000 });
+  const data = q.data ?? null;
+  const loading = q.loading;
   const [detailOpen, setDetailOpen] = useState(false);
-
-  useEffect(() => {
-    queueMicrotask(async () => {
-      try { const res = await api.get('/events/dashboard-widget'); setData(res.data); }
-      catch { toast.error('Failed to load events'); }
-      finally { setLoading(false); }
-    });
-  }, []);
+  // Toast only when nothing could be shown; a failed background refresh keeps
+  // the last good figures on screen without nagging every minute.
+  useEffect(() => { if (q.error && q.data === undefined) toast.error('Failed to load events'); }, [q.error, q.data]);
 
   const extra = data ? Math.max(data.upcoming_total - data.upcoming.length, 0) : 0;
   const nothing = !loading && data && data.today.length === 0 && data.upcoming.length === 0;

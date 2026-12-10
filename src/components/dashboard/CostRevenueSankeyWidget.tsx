@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '@/lib/api';
+import { useWidgetData } from '@/components/dashboard/board/dataCache';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -207,18 +208,18 @@ function SankeyDetailDialog({ open, onClose }: { open: boolean; onClose: () => v
   );
 }
 
-export default function CostRevenueSankeyWidget() {
-  const [data, setData] = useState<FlowData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailOpen, setDetailOpen] = useState(false);
+const fetchCostRevenueSankey = (signal: AbortSignal) => api.get('/reports/cost-revenue-flow', { params: { days: 30 }, signal }).then(r => r.data as FlowData);
 
-  useEffect(() => {
-    queueMicrotask(async () => {
-      try { const res = await api.get('/reports/cost-revenue-flow?days=30'); setData(res.data); }
-      catch { toast.error('Failed to load cost/revenue flow'); }
-      finally { setLoading(false); }
-    });
-  }, []);
+export default function CostRevenueSankeyWidget() {
+  // Through the dashboard's shared cache: re-mounting (e.g. leaving edit
+  // mode) reuses fresh data, and the board's once-a-minute refresh reaches it.
+  const q = useWidgetData<FlowData>('cost-flow:30', fetchCostRevenueSankey, { ttl: 120_000 });
+  const data = q.data ?? null;
+  const loading = q.loading;
+  const [detailOpen, setDetailOpen] = useState(false);
+  // Toast only when nothing could be shown; a failed background refresh keeps
+  // the last good figures on screen without nagging every minute.
+  useEffect(() => { if (q.error && q.data === undefined) toast.error('Failed to load cost/revenue flow'); }, [q.error, q.data]);
 
   // Compact preview: full node color and short (name-only, no amounts) labels
   // so the flow reads at a glance - real numbers stay one tap away in the

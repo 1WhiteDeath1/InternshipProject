@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { todayISO, fmtDay } from './bookings/shared';
+import { EVENT_STATUS_LABELS as STATUS_LABELS, isEventDueForBilling, isEventLeftOpen } from '@/lib/events';
 
 interface MenuItem { id: number; dish_name: string; estimated_price: number; quantity: number; }
 
@@ -33,9 +34,6 @@ interface EventItem {
   created_at: string;
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  booked: 'Booked', menu_set: 'Menu Set', preparing: 'Preparing', completed: 'Completed', cancelled: 'Cancelled',
-};
 const STATUS_COLORS: Record<string, string> = {
   booked: 'bg-blue-100 text-blue-800', menu_set: 'bg-amber-100 text-amber-800',
   preparing: 'bg-orange-100 text-orange-800', completed: 'bg-emerald-100 text-emerald-800',
@@ -397,7 +395,7 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
                 </Button>
               </>
             )}
-            {canInvoice && event.status === 'completed' && !event.invoice_id && (
+            {canInvoice && isEventDueForBilling(event) && (
               <Button size="sm" disabled={busy} onClick={generateInvoice}>
                 <Receipt size={14} className="mr-1" /> Generate Invoice
               </Button>
@@ -462,7 +460,8 @@ export default function Events() {
 
   const selected = selectedId !== null ? (events.find(e => e.id === selectedId) ?? null) : null;
 
-  const active = events.filter(e => e.status !== 'cancelled' && e.status !== 'completed');
+  const leftOpen = events.filter(e => isEventLeftOpen(e));
+  const active = events.filter(e => e.status !== 'cancelled' && e.status !== 'completed' && !isEventLeftOpen(e));
   const completed = events.filter(e => e.status === 'completed');
   const cancelled = events.filter(e => e.status === 'cancelled');
 
@@ -498,9 +497,22 @@ export default function Events() {
           <TabsContent value="list" className="space-y-6 mt-4">
             {events.length === 0 && <p className="text-sm text-muted-foreground">No events booked yet.</p>}
 
+            {leftOpen.length > 0 && (
+              <div>
+                <h2 className="text-sm font-semibold mb-1 text-amber-700 dark:text-amber-400">Past, still open ({leftOpen.length})</h2>
+                <p className="text-xs text-muted-foreground mb-2">These dates have passed but the event was never completed or cancelled. They're waiting on the Clerk Desk to be billed - cancel any that didn't happen.</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {leftOpen.map(e => <EventCard key={e.id} e={e} />)}
+                </div>
+              </div>
+            )}
+
             {active.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {active.map(e => <EventCard key={e.id} e={e} />)}
+              <div>
+                <h2 className="text-sm font-semibold mb-2">Upcoming</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {active.map(e => <EventCard key={e.id} e={e} />)}
+                </div>
               </div>
             )}
 

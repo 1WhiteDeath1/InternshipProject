@@ -74,6 +74,11 @@ _ROLE_PERMISSIONS = {
         # One-way instruction feed: Manager is the only sender ("C"), and can
         # also see directives addressed to their own role ("V") like everyone else.
         "directives": "VC",
+        # Dashboard templates: "E" shares a template with everyone, "A" picks
+        # which board each role starts from (Dashboard > Templates). Every
+        # account can always arrange its own board and keep private
+        # templates without any permission - this only gates the shared bits.
+        "dashboards": "EA",
     },
     # Acting-manager oversight. Same shape as Manager MINUS: users/roles (no access
     # admin), audit + alerts (no logs), members (PII), and discount authority. Keeps
@@ -91,6 +96,8 @@ _ROLE_PERMISSIONS = {
         # the hall/capacity/headcount, and is the one who postpones/cancels
         # if a capacity issue comes up (no automated conflict check exists).
         "events": "VCE", "directives": "V",
+        # Can share dashboard templates, but role defaults stay Manager's call.
+        "dashboards": "E",
     },
     # Owns billing/finalization end-to-end: charge logging, invoicing, the
     # monthly mess-bill run, and settlement. Discount/complimentary authority

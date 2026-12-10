@@ -83,6 +83,62 @@ def period_cost(db: Session, start, end) -> dict:
             "total": round(procurement + waste + expenses, 2)}
 
 
+AGE_BANDS = (("0-30", 0, 30), ("31-60", 31, 60), ("61-90", 61, 90), ("90+", 91, None))
+
+
+def receivables_aging(db: Session, today=None, oldest_limit: int = 5) -> dict:
+    """outstanding_receivables() split by how long each bill has been owed,
+    plus the accounts owing the longest. Same bills and balances as
+    outstanding_receivables, so the band totals always add up to its total.
+    Guest invoices age from their issue date, member mess bills from when
+    they were generated."""
+    from datetime import date as _date
+    today = today or _date.today()
+    bands = {name: {"band": name, "amount": 0.0, "count": 0} for name, _, _ in AGE_BANDS}
+    accounts: dict = {}
+
+    def add(key, name, kind, age, bal):
+        for band_name, lo, hi in AGE_BANDS:
+            if age >= lo and (hi is None or age <= hi):
+                bands[band_name]["amount"] += bal
+                bands[band_name]["count"] += 1
+                break
+        a = accounts.setdefault(key, {"name": name, "kind": kind, "amount": 0.0, "bills": 0, "oldest_days": 0})
+        a["amount"] += bal
+        a["bills"] += 1
+        a["oldest_days"] = max(a["oldest_days"], age)
+
+    for inv in db.query(Invoice).filter(Invoice.status.in_(("draft", "issued", "partially_paid"))).all():
+        bal = float(inv.total_amount or 0) - float(inv.amount_paid or 0)
+        if bal <= 0.01:
+            continue
+        age = max((today - inv.issue_date).days, 0) if inv.issue_date else 0
+        g = inv.guest
+        name = g.full_name if g else (inv.booking.guest_name if inv.booking else inv.invoice_number)
+        # Bills on a room booking often have no guest record - group those
+        # by the name on the booking so one person isn't listed per bill.
+        key = ("g", inv.guest_id) if inv.guest_id else ("gn", (name or "").strip().lower() or f"inv{inv.id}")
+        add(key, name, "guest", age, bal)
+
+    for b in db.query(MessBill).filter(MessBill.status.in_((MessBillStatus.ISSUED, MessBillStatus.PARTIALLY_PAID))).all():
+        bal = float(b.total_amount or 0) - float(b.amount_paid or 0)
+        if bal <= 0.01:
+            continue
+        age = max((today - b.generated_at.date()).days, 0) if b.generated_at else 0
+        m = b.member
+        name = f"{m.rank} {m.full_name}" if m else f"Member #{b.member_id}"
+        add(("m", b.member_id), name, "member", age, bal)
+
+    out_bands = [{**v, "amount": round(v["amount"], 2)} for v in bands.values()]
+    oldest = sorted(accounts.values(), key=lambda a: (-a["oldest_days"], -a["amount"]))[:oldest_limit]
+    return {
+        "bands": out_bands,
+        "total": round(sum(v["amount"] for v in out_bands), 2),
+        "oldest": [{**a, "amount": round(a["amount"], 2)} for a in oldest],
+        "account_count": len(accounts),
+    }
+
+
 def outstanding_receivables(db: Session) -> dict:
     """Money billed and still owed right now, guests and members alike -
     each bill's own balance (never last_debit_balance, which repeats older

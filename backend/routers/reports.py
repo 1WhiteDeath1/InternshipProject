@@ -17,10 +17,10 @@ from backend.models import (
     Invoice, InvoiceStatus, Booking, Room, InventoryItem, StockBatch, WasteLog,
     Vendor, AuditLog, Alert, AlertStatus, KitchenOrder,
     IncidentReport, MealAttendance, AttendanceStatus, MessBill, MessBillStatus,
-    Member, MemberStatus, InvoiceEditRequest, MenuItemEditRequest, EditRequestStatus,
+    Member, MemberStatus, InvoiceEditRequest, MenuItemEditRequest, EditRequestStatus, MenuItem,
 )
 from backend.auth import PermissionChecker, get_current_user, check_permission
-from backend.services.income import period_income, period_cost, outstanding_receivables
+from backend.services.income import period_income, period_cost, outstanding_receivables, receivables_aging
 
 router = APIRouter()
 
@@ -348,6 +348,45 @@ async def cost_revenue_flow(days: int = Query(30, ge=1, le=365), db: Session = D
         "total_revenue": round(total_revenue, 2),
         "profit": round(profit, 2),
     }
+
+
+# --- Dashboard widget aggregates -----------------------------------------
+
+@router.get("/dues-aging")
+async def dues_aging(db: Session = Depends(get_db), current_user=Depends(PermissionChecker("reports", "view"))):
+    """Money still owed (guests and members), split into 0-30 / 31-60 /
+    61-90 / 90+ days, and the five accounts owing longest. Totals match the
+    outstanding figure on the Finance page (services/income.py)."""
+    return receivables_aging(db)
+
+
+@router.get("/top-dishes")
+async def top_dishes(days: int = Query(7, ge=1, le=90), limit: int = Query(8, ge=1, le=20),
+                     db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Most-ordered dishes over the last `days` days by portions ordered -
+    open to the Kitchen NCO (kitchen:view) as well as reports viewers.
+    Cancelled orders are left out. Special orders count under their own
+    dish name - they share a placeholder menu item, which would otherwise
+    top the list as one lump. Dated by the meal's own date where it has one."""
+    if not (check_permission(current_user, "reports", "view") or check_permission(current_user, "kitchen", "view")):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    start = date.today() - timedelta(days=days - 1)
+    rows = db.query(KitchenOrder.custom_name, MenuItem.name, KitchenOrder.quantity_ordered,
+                    KitchenOrder.meal_date, KitchenOrder.created_at).join(
+        MenuItem, MenuItem.id == KitchenOrder.menu_item_id,
+    ).filter(
+        KitchenOrder.status != "cancelled",
+        or_((KitchenOrder.meal_date >= start) & (KitchenOrder.meal_date <= date.today()),
+            (KitchenOrder.meal_date.is_(None)) & (KitchenOrder.created_at >= datetime.combine(start, datetime.min.time()))),
+    ).all()
+    totals: dict[str, dict] = {}
+    for custom, menu_name, qty, _meal_date, _created in rows:
+        name = (custom or menu_name or "Item").strip()
+        t = totals.setdefault(name.lower(), {"name": name, "portions": 0, "orders": 0, "special": bool(custom)})
+        t["portions"] += int(qty or 0)
+        t["orders"] += 1
+    ranked = sorted(totals.values(), key=lambda t: (-t["portions"], t["name"]))
+    return {"days": days, "dishes": ranked[:limit], "total_portions": sum(t["portions"] for t in totals.values())}
 
 
 # --- Waste / vendors -------------------------------------------------------
