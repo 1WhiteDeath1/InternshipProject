@@ -78,7 +78,7 @@ from backend.schemas.mess_billing import (
     MasterBillRow, MasterBillOut,
 )
 from backend.schemas.events import (
-    EventMenuItemCreate, EventCreate, EventUpdate, EventStatusUpdate, EventPostponeRequest, EventActualCostUpdate,
+    EventMenuItemCreate, EventMenuItemUpdate, EventSetMenuIn, EventApplySetMenu, EventServedUpdate, EventCreate, EventUpdate, EventStatusUpdate, EventPostponeRequest, EventActualCostUpdate,
 )
 from backend.schemas.directives import DirectiveCreate, DirectiveOut
 from backend.schemas.accounts import BillRef, SettlementPart, SettlementCreate, SheetLine, SheetSave, TemplateRow, BillTemplateSave
@@ -134,6 +134,6 @@ __all__ = [
     "MessBillChargeCreate", "MessBillChargeOut", "MessBillChargeCorrection", "MessBillFieldCorrection",
     "MessBillPaymentCreate", "MessBillPaymentOut",
     "MasterBillRow", "MasterBillOut",
-    "EventMenuItemCreate", "EventCreate", "EventUpdate", "EventStatusUpdate", "EventPostponeRequest", "EventActualCostUpdate",
+    "EventMenuItemCreate", "EventMenuItemUpdate", "EventSetMenuIn", "EventApplySetMenu", "EventServedUpdate", "EventCreate", "EventUpdate", "EventStatusUpdate", "EventPostponeRequest", "EventActualCostUpdate",
     "DirectiveCreate", "DirectiveOut",
 ]

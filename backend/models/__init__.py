@@ -30,7 +30,7 @@ from backend.models.members import Member, MemberLeave
 from backend.models.attendance import MealAttendance
 from backend.models.mess_billing import MessBill, GuestMealCharge, MessBillCharge, MessBillPayment
 from backend.models.expenses import Expense
-from backend.models.events import Event, EventMenuItem
+from backend.models.events import Event, EventMenuItem, EventSetMenu, EventSetMenuItem
 from backend.models.directives import Directive
 from backend.models.accounts import PaymentReceipt, CustomerCredit, BillTemplate
 from backend.models.dashboards import DashboardLayout, DashboardTemplate, DashboardRoleDefault
@@ -61,6 +61,6 @@ __all__ = [
     "MealAttendance",
     "MessBill", "GuestMealCharge", "MessBillCharge", "MessBillPayment",
     "Expense",
-    "Event", "EventMenuItem",
+    "Event", "EventMenuItem", "EventSetMenu", "EventSetMenuItem",
     "Directive",
 ]

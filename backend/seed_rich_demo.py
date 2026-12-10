@@ -45,7 +45,7 @@ from backend.models import (  # noqa: E402
     Attendant, Member, Guest, Booking, BookingCharge, Room, RoomStatus, BookingStatus, ClientCategory,
     MessCategory, MemberStatus, DiningStatus, MealAttendance, MealType, AttendanceStatus, MenuItem, KitchenOrder,
     InventoryCategory, InventoryItem, StockBatch, StockMovement, WasteLog, WasteCategory, CycleCount, Vendor,
-    Expense, Event, EventMenuItem, EventStatus, EventBillingType, SecurityLog, IncidentReport, AlertSeverity,
+    Expense, Event, EventMenuItem, EventSetMenu, EventSetMenuItem, EventStatus, EventBillingType, SecurityLog, IncidentReport, AlertSeverity,
     Invoice, InvoicePayment, MessBill, MessBillPayment, PaymentReceipt, CustomerCredit, User, Directive, Role,
 )
 from backend.services.room_pricing import compute_booking_price  # noqa: E402
@@ -662,7 +662,18 @@ for k, (title, off, status, head) in enumerate([
     db.add(ev)
     db.flush()
     for dish, price in [("Chicken Biryani", 450), ("Mutton Qorma", 700), ("Zarda", 180), ("Soft drinks", 120)]:
-        db.add(EventMenuItem(event_id=ev.id, dish_name=dish, estimated_price=price, quantity=head))
+        # Food is priced per head and billed for max(booked, served) people
+        db.add(EventMenuItem(event_id=ev.id, dish_name=dish, estimated_price=price, quantity=1, per_head=True))
+
+# Set menus customers start from (Manager/Deputy own them)
+for name, desc, dishes in [
+    ("Standard Dinner", "Two mains, rice, bread, salad and a sweet",
+     [("Chicken Karahi", 450), ("Mutton Qorma", 550), ("Chicken Biryani", 300), ("Naan", 60), ("Raita & Salad", 80), ("Kheer", 120)]),
+    ("Hi-Tea", "Evening tea for functions",
+     [("Tea / Coffee", 80), ("Chicken Sandwich", 150), ("Samosa", 60), ("Cake slice", 120)]),
+]:
+    db.add(EventSetMenu(name=name, description=desc, created_by=uid("manager"),
+                        items=[EventSetMenuItem(dish_name=d, price_per_head=p, sort_order=i) for i, (d, p) in enumerate(dishes)]))
 db.commit()
 
 # ---------------------------------------------- security & incidents ------

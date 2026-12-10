@@ -68,9 +68,11 @@ _ROLE_PERMISSIONS = {
         # fully owned operationally by Kitchen NCO, see its block below), and system config
         "users": "VCE", "roles": "VCE", "members": "VCE",
         "settings": "VE", "features": "VE", "backup": "VC", "branding": "VE", "import_export": "VC",
-        # View-only - the Dashboard's Events widget summarizes what Deputy
-        # Manager/Kitchen NCO are running; Manager doesn't operate it.
-        "events": "V",
+        # View-only for running events - the Dashboard's Events widget
+        # summarizes what Deputy Manager/Kitchen NCO are running; Manager
+        # doesn't operate it. "A" = price authority over the set event menus
+        # customers choose from (backend/models/events.py EventSetMenu).
+        "events": "VA",
         # One-way instruction feed: Manager is the only sender ("C"), and can
         # also see directives addressed to their own role ("V") like everyone else.
         "directives": "VC",
@@ -95,7 +97,7 @@ _ROLE_PERMISSIONS = {
         # Owns hall/function event bookings end-to-end: creates them, sets
         # the hall/capacity/headcount, and is the one who postpones/cancels
         # if a capacity issue comes up (no automated conflict check exists).
-        "events": "VCE", "directives": "V",
+        "events": "VCEA", "directives": "V",
         # Can share dashboard templates, but role defaults stay Manager's call.
         "dashboards": "E",
     },

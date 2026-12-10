@@ -17,6 +17,7 @@ from backend.schemas import (
 )
 from backend.auth import get_current_user, check_permission, require_supervisor, PermissionChecker
 from backend.audit import log_audit, serialize_model, AuditAction
+from backend.services.stock_value import total_stock_value
 from backend.logging_config import get_logger
 
 logger = get_logger("app")
@@ -520,7 +521,7 @@ async def inventory_dashboard(
         .scalar()
     )
 
-    # KPI 2: Active inventory value (sum of current quantity * last unit cost per item)
+    # KPI 2: stock value - one definition app-wide (services/stock_value.py)
     active_batches = (
         db.query(
             StockBatch.item_id,
@@ -531,24 +532,8 @@ async def inventory_dashboard(
         .all()
     )
     # Get last unit cost per item
-    item_ids_with_stock = [r.item_id for r in active_batches]
     qty_by_item = {r.item_id: r.total_qty for r in active_batches}
-    last_cost_by_item = {}
-    if item_ids_with_stock:
-        for iid in item_ids_with_stock:
-            last_b = (
-                db.query(StockBatch.unit_cost)
-                .filter(StockBatch.item_id == iid, StockBatch.is_active == True, StockBatch.unit_cost > 0)
-                .order_by(StockBatch.created_at.desc())
-                .first()
-            )
-            if last_b:
-                last_cost_by_item[iid] = float(last_b.unit_cost)
-
-    inventory_value = sum(
-        qty_by_item.get(iid, 0) * last_cost_by_item.get(iid, 0)
-        for iid in item_ids_with_stock
-    )
+    inventory_value = total_stock_value(db)
 
     # KPI 3: Low stock count
     items_all = db.query(InventoryItem).filter(InventoryItem.is_active == True).all()

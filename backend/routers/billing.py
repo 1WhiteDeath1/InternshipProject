@@ -27,6 +27,7 @@ from backend.alerts import create_alert
 from backend.logging_config import get_logger
 from backend.services.mess_billing_calc import get_setting_float, get_setting_str
 from backend.services.room_pricing import reprice_for_departure
+from backend.services.stock_value import stock_value_by_item, total_stock_value
 from backend.services.mess_charge_calc import (
     compute_unbilled_mess_total, compute_unbilled_gas_total, meal_multiplier_for_booking as _meal_multiplier,
     gas_percentage as _calc_gas_percentage, misc_charge,
@@ -1841,20 +1842,19 @@ async def billing_stock_summary(limit: int = Query(8, ge=1, le=50),
         raise HTTPException(status_code=403, detail="Permission denied")
     items = db.query(InventoryItem).filter(InventoryItem.is_active == True).all()
     rows = []
-    total_value = 0.0
     low_stock_count = 0
+    value_by_item = stock_value_by_item(db)  # one definition app-wide
     for item in items:
         batches = db.query(StockBatch).filter(StockBatch.item_id == item.id, StockBatch.is_active == True).all()
         quantity = sum(b.quantity for b in batches)
-        value = sum(float(b.unit_cost or 0) * b.quantity for b in batches)
-        total_value += value
+        value = value_by_item.get(item.id, 0.0)
         if item.reorder_level and quantity <= item.reorder_level:
             low_stock_count += 1
         rows.append({"id": item.id, "name": item.name, "sku": item.sku, "unit": item.unit,
                       "quantity": quantity, "value": round(value, 2)})
     rows.sort(key=lambda r: r["value"], reverse=True)
     return {
-        "total_stock_value": round(total_value, 2),
+        "total_stock_value": total_stock_value(db),
         "low_stock_count": low_stock_count,
         "top_items": rows[:limit],
     }

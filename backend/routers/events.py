@@ -11,9 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models import (
-    Event, EventMenuItem, EventStatus, EventBillingType, Guest, Invoice, InvoiceItem, InvoiceStatus,
+    Event, EventMenuItem, EventSetMenu, EventSetMenuItem, EventStatus, EventBillingType, Guest, Invoice, InvoiceItem, InvoiceStatus,
 )
-from backend.schemas import EventCreate, EventUpdate, EventStatusUpdate, EventPostponeRequest, EventMenuItemCreate, EventActualCostUpdate
+from backend.schemas import (
+    EventCreate, EventUpdate, EventStatusUpdate, EventPostponeRequest, EventMenuItemCreate, EventActualCostUpdate,
+    EventMenuItemUpdate, EventSetMenuIn, EventApplySetMenu, EventServedUpdate,
+)
 from backend.auth import get_current_user, check_permission
 from backend.audit import log_audit, serialize_model, AuditAction
 
@@ -38,8 +41,38 @@ def _enum_value(v) -> str:
     return v.value if hasattr(v, "value") else v
 
 
+def billable_heads(ev: Event) -> int:
+    """People a per-head dish is billed for: the greater of the booked
+    headcount (a guaranteed minimum - food was prepared for them) and the
+    number actually served (anyone extra is billed too)."""
+    return max(int(ev.headcount or 0), int(ev.served_count or 0))
+
+
+def _line_qty(ev: Event, mi: EventMenuItem) -> int:
+    return billable_heads(ev) if mi.per_head else mi.quantity
+
+
 def _event_total(ev: Event) -> float:
-    return sum(float(mi.estimated_price) * mi.quantity for mi in ev.menu_items)
+    return sum(float(mi.estimated_price) * _line_qty(ev, mi) for mi in ev.menu_items)
+
+
+def _not_editable(db: Session, ev: Event) -> str | None:
+    """An event's menu, prices and served count freeze once it's invoiced
+    (void the invoice to change them) or cancelled."""
+    if ev.status == EventStatus.CANCELLED:
+        return "This event is cancelled"
+    if db.query(Invoice).filter(Invoice.event_id == ev.id, Invoice.status != InvoiceStatus.VOID).first():
+        return "This event has already been invoiced"
+    return None
+
+
+def _set_menu_out(sm: EventSetMenu) -> dict:
+    return {
+        "id": sm.id, "name": sm.name, "description": sm.description, "is_active": bool(sm.is_active),
+        "price_per_head": round(sum(float(i.price_per_head) for i in sm.items), 2),
+        "items": [{"id": i.id, "dish_name": i.dish_name, "price_per_head": float(i.price_per_head)} for i in sm.items],
+        "updated_at": sm.updated_at,
+    }
 
 
 def _event_out(db: Session, ev: Event) -> dict:
@@ -52,8 +85,13 @@ def _event_out(db: Session, ev: Event) -> dict:
         "event_date": ev.event_date, "requirements": ev.requirements, "arrangement": ev.arrangement,
         "billing_type": _enum_value(ev.billing_type), "status": _enum_value(ev.status),
         "total_estimated_amount": round(_event_total(ev), 2),
+        "served_count": ev.served_count,
+        "billable_heads": billable_heads(ev),
+        "per_head_price": round(sum(float(mi.estimated_price) for mi in ev.menu_items if mi.per_head), 2),
         "menu_items": [{"id": mi.id, "dish_name": mi.dish_name, "estimated_price": float(mi.estimated_price),
-                         "quantity": mi.quantity} for mi in ev.menu_items],
+                         "quantity": mi.quantity, "per_head": bool(mi.per_head), "line_qty": _line_qty(ev, mi),
+                         "line_total": round(float(mi.estimated_price) * _line_qty(ev, mi), 2)}
+                        for mi in sorted(ev.menu_items, key=lambda m: (not m.per_head, m.id))],
         "invoice_id": invoiced.id if invoiced else None,
         "invoice_number": invoiced.invoice_number if invoiced else None,
         "invoice_amount": float(invoiced.total_amount) if invoiced else None,
@@ -174,6 +212,64 @@ async def events_dashboard_widget(db: Session = Depends(get_db), current_user=De
     }
 
 
+# ---- Set menus: ready-made menus a customer starts from ----
+
+@router.get("/set-menus")
+async def list_set_menus(include_inactive: bool = False, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    if not check_permission(current_user, "events", "view"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    q = db.query(EventSetMenu)
+    if not include_inactive:
+        q = q.filter(EventSetMenu.is_active == True)  # noqa: E712
+    return {"items": [_set_menu_out(sm) for sm in q.order_by(EventSetMenu.name).all()]}
+
+
+def _set_menu_audit(sm: EventSetMenu) -> dict:
+    """Audit-log snapshot (JSON-safe: no timestamps)."""
+    return {k: v for k, v in _set_menu_out(sm).items() if k != "updated_at"}
+
+
+def _fill_set_menu(sm: EventSetMenu, data: EventSetMenuIn) -> None:
+    sm.name = data.name.strip()
+    sm.description = (data.description or "").strip() or None
+    sm.is_active = data.is_active
+    sm.items = [EventSetMenuItem(dish_name=d.dish_name.strip(), price_per_head=d.price_per_head, sort_order=i)
+                for i, d in enumerate(data.items)]
+
+
+@router.post("/set-menus")
+async def create_set_menu(data: EventSetMenuIn, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Manager/Deputy Manager only (events:approve - price authority)."""
+    if not check_permission(current_user, "events", "approve"):
+        raise HTTPException(status_code=403, detail="Only the Manager or Deputy Manager can manage set menus")
+    sm = EventSetMenu(created_by=current_user.id)
+    _fill_set_menu(sm, data)
+    db.add(sm)
+    db.commit()
+    db.refresh(sm)
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "event_set_menus", sm.id,
+              after_state=_set_menu_audit(sm), ip_address=request.client.host)
+    return _set_menu_out(sm)
+
+
+@router.put("/set-menus/{set_menu_id}")
+async def update_set_menu(set_menu_id: int, data: EventSetMenuIn, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Replaces the set menu's name and dishes. Events that already used it
+    keep their own copy of the dishes, so their bills don't change."""
+    if not check_permission(current_user, "events", "approve"):
+        raise HTTPException(status_code=403, detail="Only the Manager or Deputy Manager can manage set menus")
+    sm = db.query(EventSetMenu).filter(EventSetMenu.id == set_menu_id).first()
+    if not sm:
+        raise HTTPException(status_code=404, detail="Set menu not found")
+    before = _set_menu_audit(sm)
+    _fill_set_menu(sm, data)
+    db.commit()
+    db.refresh(sm)
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "event_set_menus", sm.id,
+              before_state=before, after_state=_set_menu_audit(sm), ip_address=request.client.host)
+    return _set_menu_out(sm)
+
+
 @router.get("/{event_id}")
 async def get_event(event_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     if not check_permission(current_user, "events", "view"):
@@ -271,12 +367,95 @@ async def add_menu_item(event_id: int, data: EventMenuItemCreate, db: Session = 
     ev = db.query(Event).filter(Event.id == event_id).first()
     if not ev:
         raise HTTPException(status_code=404, detail="Event not found")
-    mi = EventMenuItem(event_id=ev.id, dish_name=data.dish_name.strip(),
-                        estimated_price=data.estimated_price, quantity=data.quantity)
+    block = _not_editable(db, ev)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
+    mi = EventMenuItem(event_id=ev.id, dish_name=data.dish_name.strip(), estimated_price=data.estimated_price,
+                        quantity=1 if data.per_head else data.quantity, per_head=data.per_head)
     db.add(mi)
     db.commit()
-    db.refresh(mi)
-    return {"id": mi.id, "dish_name": mi.dish_name, "estimated_price": float(mi.estimated_price), "quantity": mi.quantity}
+    db.refresh(ev)
+    return _event_out(db, ev)
+
+
+@router.patch("/menu-items/{item_id}")
+async def update_menu_item(item_id: int, data: EventMenuItemUpdate, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Edit one dish to the customer's liking - its name, per-head price or,
+    for a fixed line, its quantity."""
+    if not check_permission(current_user, "events", "edit"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    mi = db.query(EventMenuItem).filter(EventMenuItem.id == item_id).first()
+    if not mi:
+        raise HTTPException(status_code=404, detail="Menu item not found")
+    block = _not_editable(db, mi.event)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
+    before = serialize_model(mi)
+    if data.dish_name is not None:
+        mi.dish_name = data.dish_name.strip()
+    if data.estimated_price is not None:
+        mi.estimated_price = data.estimated_price
+    if data.quantity is not None and not mi.per_head:
+        mi.quantity = data.quantity
+    db.commit()
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "event_menu_items", mi.id,
+              before_state=before, after_state=serialize_model(mi), ip_address=request.client.host)
+    ev = db.query(Event).filter(Event.id == mi.event_id).first()
+    return _event_out(db, ev)
+
+
+@router.post("/{event_id}/apply-set-menu")
+async def apply_set_menu(event_id: int, data: EventApplySetMenu, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Copy a set menu's dishes onto the event as per-head lines, which the
+    customer can then edit. With replace, the event's current per-head
+    dishes go first; fixed extras (hall rent, decor) always stay."""
+    if not check_permission(current_user, "events", "edit"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    ev = db.query(Event).filter(Event.id == event_id).first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="Event not found")
+    block = _not_editable(db, ev)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
+    sm = db.query(EventSetMenu).filter(EventSetMenu.id == data.set_menu_id, EventSetMenu.is_active == True).first()  # noqa: E712
+    if not sm:
+        raise HTTPException(status_code=404, detail="Set menu not found")
+    if data.replace:
+        for mi in [m for m in ev.menu_items if m.per_head]:
+            db.delete(mi)
+    for item in sm.items:
+        db.add(EventMenuItem(event_id=ev.id, dish_name=item.dish_name, estimated_price=item.price_per_head,
+                             quantity=1, per_head=True))
+    db.commit()
+    db.refresh(ev)
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "events", ev.id,
+              reason=f"Applied set menu: {sm.name}", ip_address=request.client.host)
+    return _event_out(db, ev)
+
+
+@router.put("/{event_id}/served")
+async def set_served_count(event_id: int, data: EventServedUpdate, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """How many people were actually served. Kitchen/Deputy (events:edit)
+    record it after the event; the Clerk (clerk_desk:create) can confirm it
+    while billing. Per-head dishes then bill max(booked, served)."""
+    if not (check_permission(current_user, "events", "edit") or check_permission(current_user, "clerk_desk", "create")):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    ev = db.query(Event).filter(Event.id == event_id).first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="Event not found")
+    block = _not_editable(db, ev)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
+    if ev.event_date > date.today():
+        raise HTTPException(status_code=400, detail="The event hasn't taken place yet")
+    before = serialize_model(ev)
+    ev.served_count = data.served_count
+    db.commit()
+    db.refresh(ev)
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "events", ev.id,
+              before_state=before, after_state=serialize_model(ev), reason=f"People served: {data.served_count}",
+              ip_address=request.client.host)
+    return _event_out(db, ev)
 
 
 @router.delete("/menu-items/{item_id}")
@@ -286,6 +465,9 @@ async def delete_menu_item(item_id: int, db: Session = Depends(get_db), current_
     mi = db.query(EventMenuItem).filter(EventMenuItem.id == item_id).first()
     if not mi:
         raise HTTPException(status_code=404, detail="Menu item not found")
+    block = _not_editable(db, mi.event)
+    if block:
+        raise HTTPException(status_code=400, detail=block)
     db.delete(mi)
     db.commit()
     return {"message": "Menu item removed"}
@@ -310,8 +492,8 @@ async def add_event_billing_item(event_id: int, data: EventMenuItemCreate, reque
         raise HTTPException(status_code=400, detail=block)
     if db.query(Invoice).filter(Invoice.event_id == ev.id, Invoice.status != InvoiceStatus.VOID).first():
         raise HTTPException(status_code=400, detail="This event has already been invoiced")
-    mi = EventMenuItem(event_id=ev.id, dish_name=data.dish_name.strip(),
-                        estimated_price=data.estimated_price, quantity=data.quantity)
+    mi = EventMenuItem(event_id=ev.id, dish_name=data.dish_name.strip(), estimated_price=data.estimated_price,
+                        quantity=1 if data.per_head else data.quantity, per_head=data.per_head)
     db.add(mi)
     db.commit()
     db.refresh(mi)
@@ -342,8 +524,12 @@ async def generate_event_invoice(event_id: int, request: Request, db: Session = 
 
     subtotal = _event_total(ev)
     today = date.today()
-    note = (f"Cost split among {ev.headcount} guests" if ev.billing_type == EventBillingType.SPLIT
-            else "Billed to the event organizer (single payer)")
+    heads = billable_heads(ev)
+    basis = (f"Per-head dishes billed for {heads} people (booked {ev.headcount}, "
+             f"served {ev.served_count if ev.served_count is not None else 'not recorded'})")
+    note = (f"Cost split among {heads} guests" if ev.billing_type == EventBillingType.SPLIT
+            else "Billed to the event organizer (single payer)") + f". {basis}"
+
     invoice = Invoice(
         invoice_number=f"TMP-{uuid.uuid4().hex}", guest_id=ev.guest_id, event_id=ev.id,
         issue_date=today, due_date=today, subtotal=subtotal, total_amount=subtotal,
@@ -356,8 +542,9 @@ async def generate_event_invoice(event_id: int, request: Request, db: Session = 
     db.refresh(invoice)
     invoice.invoice_number = f"INV-{datetime.utcnow().strftime('%Y%m')}-{invoice.id:05d}"
     for mi in ev.menu_items:
-        db.add(InvoiceItem(invoice_id=invoice.id, description=mi.dish_name, quantity=mi.quantity,
-                            unit_price=float(mi.estimated_price), total_price=float(mi.estimated_price) * mi.quantity))
+        qty = _line_qty(ev, mi)
+        db.add(InvoiceItem(invoice_id=invoice.id, description=f"{mi.dish_name} (per head)" if mi.per_head else mi.dish_name,
+                            quantity=qty, unit_price=float(mi.estimated_price), total_price=float(mi.estimated_price) * qty))
     db.commit()
     db.refresh(invoice)
     log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "invoices", invoice.id,

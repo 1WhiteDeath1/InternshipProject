@@ -21,6 +21,7 @@ from backend.models import (
 )
 from backend.auth import PermissionChecker, get_current_user, check_permission
 from backend.services.income import period_income, period_cost, outstanding_receivables, receivables_aging
+from backend.services.stock_value import stock_value_by_item, total_stock_value
 
 router = APIRouter()
 
@@ -62,8 +63,7 @@ def _dashboard_kpis(db: Session) -> dict:
     occupied = db.query(Room).filter(Room.status == "occupied").count()
     occupancy_rate = round(occupied / total_rooms * 100, 1) if total_rooms else 0
 
-    batches = db.query(StockBatch).filter(StockBatch.is_active == True).all()
-    stock_value = sum(float(b.unit_cost) * b.quantity for b in batches if b.unit_cost)
+    stock_value = total_stock_value(db)
 
     waste_items = db.query(WasteLog).filter(WasteLog.created_at >= datetime.combine(month_start, datetime.min.time())).all()
     waste_cost = sum(float(w.cost) for w in waste_items if w.cost)
@@ -446,17 +446,7 @@ async def stock_overview(db: Session = Depends(get_db), current_user=Depends(Per
         .all()
     )
     qty_by_item = {r.item_id: r.total_qty for r in active_batches}
-    last_cost_by_item = {}
-    for iid in qty_by_item:
-        last_b = (
-            db.query(StockBatch.unit_cost)
-            .filter(StockBatch.item_id == iid, StockBatch.is_active == True, StockBatch.unit_cost > 0)
-            .order_by(StockBatch.created_at.desc())
-            .first()
-        )
-        if last_b:
-            last_cost_by_item[iid] = float(last_b.unit_cost)
-    inventory_value = sum(qty_by_item.get(iid, 0) * last_cost_by_item.get(iid, 0) for iid in qty_by_item)
+    inventory_value = total_stock_value(db)  # one definition app-wide
 
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     month_procurement = (
@@ -564,6 +554,7 @@ async def stock_detail(db: Session = Depends(get_db), current_user=Depends(_stor
         by_item.setdefault(b.item_id, []).append(b)
 
     items_out, expiring = [], []
+    value_by_item = stock_value_by_item(db)
     for it in db.query(InventoryItem).filter(InventoryItem.is_active == True).order_by(InventoryItem.name).all():  # noqa: E712
         bs = by_item.get(it.id, [])
         live = [b for b in bs if b.is_active and (b.quantity or 0) > 0]
@@ -583,7 +574,7 @@ async def stock_detail(db: Session = Depends(get_db), current_user=Depends(_stor
         items_out.append({
             "id": it.id, "name": it.name, "sku": it.sku, "category": cats.get(it.category_id, "Uncategorised"), "unit": it.unit,
             "on_hand": on_hand, "reorder_level": reorder, "status": status,
-            "value": round(on_hand * last_cost, 2), "last_cost": last_cost, "prev_cost": prev_cost, "price_change_pct": change,
+            "value": round(value_by_item.get(it.id, 0.0), 2), "last_cost": last_cost, "prev_cost": prev_cost, "price_change_pct": change,
             "last_received": bs[0].created_at if bs else None,
             "last_vendor": vendors.get(bs[0].vendor_id) if bs and bs[0].vendor_id else None,
             "received_30d": received_30d, "expiring_qty": round(sum(b.quantity for b in exp_soon), 3),
@@ -615,7 +606,7 @@ async def stock_detail(db: Session = Depends(get_db), current_user=Depends(_stor
 
     return {
         "kpis": {
-            "inventory_value": round(sum(i["value"] for i in items_out), 2),
+            "inventory_value": round(sum(value_by_item.values()), 2),  # exact total, not a sum of rounded rows
             "month_spend": round(month_spend, 2),
             "spend_30d": round(sum(vendor_spend.values()), 2),
             "items_total": len(items_out),

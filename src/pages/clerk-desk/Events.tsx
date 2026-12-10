@@ -10,13 +10,14 @@ import { toast } from 'sonner';
 import { CalendarDays, Receipt, Trash2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { BillPrintView, PaymentReceiptView } from '@/components/BillPrint';
-import { EVENT_STATUS_LABELS, isEventDueForBilling, localToday } from '@/lib/events';
+import { EVENT_STATUS_LABELS, isEventDueForBilling, localToday, type EventMenuLine } from '@/lib/events';
+import { ServedCountField } from '@/components/events/EventMenuEditor';
 import { useClerkDesk } from './context';
 
-interface MenuItem { id: number; dish_name: string; estimated_price: number; quantity: number; }
 interface EventItem {
   id: number; title: string; guest_name: string | null; hall_name: string; headcount: number;
-  event_date: string; status: string; menu_items: MenuItem[]; total_estimated_amount: number;
+  event_date: string; status: string; menu_items: EventMenuLine[]; total_estimated_amount: number;
+  served_count: number | null; billable_heads: number; per_head_price: number;
   invoice_id: number | null; invoice_number: string | null;
 }
 interface CatalogItem { id: number; name: string; price: number; is_active: boolean; }
@@ -171,12 +172,16 @@ export default function ClerkEvents() {
           <DialogHeader><DialogTitle>{settleInvoice ? 'Settle & Print' : 'Generate Bill'} — {billEvent?.title}</DialogTitle></DialogHeader>
           {billEvent && !settleInvoice && (
             <div className="space-y-3">
+              {/* People served sets how many plates the per-head food bills for */}
+              <ServedCountField key={`${billEvent.id}:${billEvent.served_count}`} event={billEvent} canEdit onChanged={() => refreshBillEvent(billEvent.id)} />
               <div className="space-y-1.5">
                 {billEvent.menu_items.map(mi => (
                   <div key={mi.id} className="flex items-center justify-between text-sm">
-                    <span>{mi.dish_name} <span className="text-muted-foreground text-xs">× {mi.quantity}</span></span>
+                    <span>{mi.dish_name} <span className="text-muted-foreground text-xs">
+                      {mi.per_head ? `${formatCurrency(mi.estimated_price)}/head × ${mi.line_qty}` : `× ${mi.quantity}`}
+                    </span></span>
                     <span className="flex items-center gap-2">
-                      <span className="font-mono">{formatCurrency(mi.estimated_price * mi.quantity)}</span>
+                      <span className="font-mono">{formatCurrency(mi.line_total)}</span>
                       <button type="button" onClick={() => removeItem(mi.id)} className="text-red-400 hover:text-red-600"><Trash2 size={13} /></button>
                     </span>
                   </div>

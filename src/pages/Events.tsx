@@ -13,14 +13,15 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toast } from 'sonner';
 import {
-  CalendarDays, Plus, Users, MapPin, Wallet, UtensilsCrossed, Trash2,
+  CalendarDays, Plus, Users, MapPin, Wallet, BookOpen,
   CheckCircle2, ChefHat, Clock, Ban, Receipt, CalendarClock, ChevronLeft, ChevronRight, List, LayoutGrid,
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { todayISO, fmtDay } from './bookings/shared';
-import { EVENT_STATUS_LABELS as STATUS_LABELS, isEventDueForBilling, isEventLeftOpen } from '@/lib/events';
+import { EVENT_STATUS_LABELS as STATUS_LABELS, isEventDueForBilling, isEventLeftOpen, type EventMenuLine, type SetMenu } from '@/lib/events';
+import { EventMenuEditor, ServedCountField } from '@/components/events/EventMenuEditor';
+import { SetMenusDialog } from '@/components/events/SetMenusDialog';
 
-interface MenuItem { id: number; dish_name: string; estimated_price: number; quantity: number; }
 
 interface EventItem {
   id: number; title: string;
@@ -28,7 +29,8 @@ interface EventItem {
   hall_name: string; capacity: number; headcount: number;
   event_date: string; requirements: string | null; arrangement: string | null;
   billing_type: 'split' | 'single_payer'; status: string;
-  total_estimated_amount: number; menu_items: MenuItem[];
+  total_estimated_amount: number; menu_items: EventMenuLine[];
+  served_count: number | null; billable_heads: number; per_head_price: number;
   invoice_id: number | null; invoice_number: string | null; invoice_amount: number | null;
   actual_cost: number | null; margin: number | null;
   created_at: string;
@@ -166,6 +168,14 @@ const emptyForm = () => ({
 function NewEventDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
   const [form, setForm] = useState(emptyForm());
   const [saving, setSaving] = useState(false);
+  const [setMenus, setSetMenus] = useState<SetMenu[]>([]);
+  const [setMenuId, setSetMenuId] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    api.get('/events/set-menus').then(res => setSetMenus(res.data.items || [])).catch(() => { /* optional */ });
+  }, [open]);
+  const pickedMenu = setMenus.find(m => m.id === setMenuId);
 
   const handleCreate = async () => {
     if (!form.title.trim() || !form.guest_name.trim() || !form.hall_name.trim() || !form.capacity || !form.headcount || !form.event_date) {
@@ -177,9 +187,14 @@ function NewEventDialog({ open, onClose, onCreated }: { open: boolean; onClose: 
       const res = await api.post('/events', {
         ...form, capacity: Number(form.capacity), headcount: Number(form.headcount),
       });
-      toast.success('Event booked');
+      if (pickedMenu) {
+        try { await api.post(`/events/${res.data.id}/apply-set-menu`, { set_menu_id: pickedMenu.id, replace: true }); }
+        catch (err) { toast.error(getErrorMessage(err, 'Event booked, but the set menu could not be added')); }
+      }
+      toast.success(pickedMenu ? `Event booked with ${pickedMenu.name}` : 'Event booked');
       if (res.data.capacity_warning) toast.warning(res.data.capacity_warning);
       setForm(emptyForm());
+      setSetMenuId(0);
       onCreated();
       onClose();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to book event')); }
@@ -212,6 +227,21 @@ function NewEventDialog({ open, onClose, onCreated }: { open: boolean; onClose: 
               </select>
             </div>
           </div>
+          {setMenus.length > 0 && (
+            <div>
+              <Label>Menu</Label>
+              <select className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm"
+                value={setMenuId} onChange={e => setSetMenuId(Number(e.target.value))}>
+                <option value={0}>Decide later</option>
+                {setMenus.map(m => <option key={m.id} value={m.id}>{m.name} — {formatCurrency(m.price_per_head)} per head</option>)}
+              </select>
+              <p className="text-xs text-muted-foreground mt-1">
+                {pickedMenu
+                  ? <>{pickedMenu.items.map(i => i.dish_name).join(' · ')}. About <b>{formatCurrency(pickedMenu.price_per_head * (Number(form.headcount) || 0))}</b> for {Number(form.headcount) || 0} people. The customer can change any dish afterwards.</>
+                  : 'Start from a set menu now, or build the menu from the event later.'}
+              </p>
+            </div>
+          )}
           <div><Label>Requirements / Requests</Label><Textarea rows={2} value={form.requirements} onChange={e => setForm({ ...form, requirements: e.target.value })} placeholder="e.g. sound system, extra chairs" /></div>
           <div><Label>Arrangement</Label><Textarea rows={2} value={form.arrangement} onChange={e => setForm({ ...form, arrangement: e.target.value })} placeholder="e.g. round tables of 10, stage on the north side" /></div>
           <p className="text-xs text-muted-foreground">No fixed hall catalog - pick whatever area fits and set its capacity here. If it turns out too small, postpone or cancel from the event's detail view.</p>
@@ -256,37 +286,20 @@ function PostponeDialog({ event, onClose, onDone }: { event: EventItem | null; o
 function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | null; onClose: () => void; onChanged: () => void }) {
   const { user } = useAuth();
   const canManageBooking = hasPermission(user, 'events', 'create');
-  const canManageKitchen = hasPermission(user, 'events', 'edit') && !canManageBooking;
+  // Deputy Manager and Kitchen NCO both hold events:edit - they shape the
+  // menu with the customer and move the event through its prep statuses.
+  const canManageKitchen = hasPermission(user, 'events', 'edit');
   const canInvoice = hasPermission(user, 'clerk_desk', 'create');
   const canLogCost = hasPermission(user, 'clerk_desk', 'edit');
 
-  const [dishName, setDishName] = useState('');
-  const [dishPrice, setDishPrice] = useState('');
   // Lazy initializer only - the parent remounts this component (via `key`)
   // whenever the selected event changes, so this naturally resets per event
   // without needing an effect to re-sync it.
-  const [dishQty, setDishQty] = useState(() => event ? String(event.headcount) : '');
   const [costInput, setCostInput] = useState(() => event?.actual_cost != null ? String(event.actual_cost) : '');
   const [busy, setBusy] = useState(false);
   const [postponing, setPostponing] = useState(false);
 
   if (!event) return null;
-
-  const addDish = async () => {
-    if (!dishName.trim() || !dishPrice || !dishQty) { toast.error('Dish name, price and quantity are required'); return; }
-    setBusy(true);
-    try {
-      await api.post(`/events/${event.id}/menu-items`, { dish_name: dishName, estimated_price: Number(dishPrice), quantity: Number(dishQty) });
-      setDishName(''); setDishPrice(''); setDishQty(String(event.headcount));
-      onChanged();
-    } catch (err) { toast.error(getErrorMessage(err, 'Failed to add dish')); }
-    finally { setBusy(false); }
-  };
-
-  const removeDish = async (id: number) => {
-    try { await api.delete(`/events/menu-items/${id}`); onChanged(); }
-    catch (err) { toast.error(getErrorMessage(err, 'Failed to remove dish')); }
-  };
 
   const advanceStatus = async (status: string) => {
     setBusy(true);
@@ -329,7 +342,9 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
   return (
     <>
       <Dialog open={!!event} onOpenChange={v => { if (!v) onClose(); }}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto"
+          // Don't drop the cursor into the first dish field - a stray key would rename it.
+          onOpenAutoFocus={e => e.preventDefault()}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 flex-wrap">
               {event.title}
@@ -349,32 +364,8 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
             {event.arrangement && <p><span className="text-muted-foreground">Arrangement:</span> {event.arrangement}</p>}
           </div>
 
-          <div className="rounded-lg border p-3 space-y-2">
-            <p className="text-sm font-semibold flex items-center gap-1.5"><UtensilsCrossed size={15} /> Menu</p>
-            {event.menu_items.length === 0 && <p className="text-xs text-muted-foreground">No dishes added yet</p>}
-            {event.menu_items.map(mi => (
-              <div key={mi.id} className="flex items-center justify-between text-sm">
-                <span>{mi.dish_name} <span className="text-muted-foreground text-xs">× {mi.quantity}</span></span>
-                <span className="flex items-center gap-2">
-                  <span className="font-mono">{formatCurrency(mi.estimated_price * mi.quantity)}</span>
-                  {canManageKitchen && <button type="button" onClick={() => removeDish(mi.id)} className="text-red-400 hover:text-red-600"><Trash2 size={13} /></button>}
-                </span>
-              </div>
-            ))}
-            {event.menu_items.length > 0 && (
-              <div className="flex justify-between border-t pt-1.5 text-sm font-bold">
-                <span>Estimated Total</span><span className="font-mono">{formatCurrency(event.total_estimated_amount)}</span>
-              </div>
-            )}
-            {canManageKitchen && (
-              <div className="flex gap-1.5 pt-1">
-                <Input placeholder="Dish" className="h-9 text-xs flex-1" value={dishName} onChange={e => setDishName(e.target.value)} />
-                <Input type="number" placeholder="Rs/unit" className="h-9 text-xs w-24" value={dishPrice} onChange={e => setDishPrice(e.target.value.replace(/^0+(?=\d)/, ''))} />
-                <Input type="number" placeholder="Qty" className="h-9 text-xs w-20" value={dishQty} onChange={e => setDishQty(e.target.value.replace(/^0+(?=\d)/, ''))} />
-                <Button size="sm" className="h-9" onClick={addDish} disabled={busy}>Add</Button>
-              </div>
-            )}
-          </div>
+          <EventMenuEditor event={event} canEdit={canManageKitchen} onChanged={onChanged} />
+          <ServedCountField event={event} canEdit={canManageKitchen || canInvoice} onChanged={onChanged} />
 
           <div className="flex flex-wrap gap-2">
             {canManageKitchen && event.status !== 'cancelled' && event.status !== 'completed' && nextStatus && (
@@ -443,6 +434,8 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
 export default function Events() {
   const { user } = useAuth();
   const canCreate = hasPermission(user, 'events', 'create');
+  const canManageSetMenus = hasPermission(user, 'events', 'approve');
+  const [setMenusOpen, setSetMenusOpen] = useState(false);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [newOpen, setNewOpen] = useState(false);
@@ -482,7 +475,10 @@ export default function Events() {
     <div className="space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2"><CalendarDays size={24} /> Events</h1>
-        {canCreate && <Button onClick={() => setNewOpen(true)}><Plus size={16} className="mr-1" /> New Event</Button>}
+        <div className="flex gap-2">
+          {canManageSetMenus && <Button variant="outline" onClick={() => setSetMenusOpen(true)}><BookOpen size={16} className="mr-1" /> Set menus</Button>}
+          {canCreate && <Button onClick={() => setNewOpen(true)}><Plus size={16} className="mr-1" /> New Event</Button>}
+        </div>
       </div>
 
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -541,6 +537,7 @@ export default function Events() {
         </Tabs>
       )}
 
+      {canManageSetMenus && <SetMenusDialog open={setMenusOpen} onClose={() => setSetMenusOpen(false)} />}
       <NewEventDialog open={newOpen} onClose={() => setNewOpen(false)} onCreated={fetchEvents} />
       <EventDetailDialog key={selectedId ?? 'none'} event={selected} onClose={() => setSelectedId(null)} onChanged={fetchEvents} />
     </div>
