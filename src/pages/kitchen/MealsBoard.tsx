@@ -24,6 +24,8 @@ import { DishDetailDialog, type DishDetail, type DishPerson } from '@/pages/kitc
    full order history. That's why the cards themselves carry almost nothing. */
 
 const MEAL_TYPES = ['breakfast', 'lunch', 'hitea', 'dinner'];
+/** Names listed one-by-one before "Show all" - the group fills above cover the rest. */
+const UNASSIGNED_PREVIEW = 5;
 const MEAL_LABELS: Record<string, string> = { breakfast: 'Breakfast', lunch: 'Lunch', hitea: 'Hi-Tea', dinner: 'Dinner' };
 
 interface BoardDish extends DishDetail { quantity_ordered: number | null }
@@ -60,6 +62,8 @@ export function MealsBoard() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [addDishId, setAddDishId] = useState(0);
+  const [bulkDishId, setBulkDishId] = useState(0);
+  const [showAllUnassigned, setShowAllUnassigned] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [rosterSearch, setRosterSearch] = useState('');
   const [showDone, setShowDone] = useState(false);
@@ -114,7 +118,7 @@ export function MealsBoard() {
     queueMicrotask(() => { setLoading(true); refresh().finally(() => setLoading(false)); });
   }, [refresh]);
 
-  useEffect(() => { setAddDishId(0); }, [meal, date]);
+  useEffect(() => { setAddDishId(0); setBulkDishId(0); }, [meal, date]);
 
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -150,6 +154,28 @@ export function MealsBoard() {
       await api.post('/attendance/matrix/assign-item', { date, meal_type: meal, menu_item_id: dishId, entries });
       await refresh();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to assign the dish')); }
+  };
+
+  /** Give one dish to everyone still without one - a single call, so a set
+      meal for 24 diners is one click instead of 24 picks. Deliberately an
+      explicit action rather than an automatic pre-fill: a dish is what the
+      person is billed for, so the kitchen confirms it. */
+  const assignAllToDish = async (dishId: number) => {
+    if (!dishId || unassigned.length === 0) return;
+    const dish = board?.dishes.find(d => d.menu_item_id === dishId);
+    const name = board?.menu_options.find(m => m.id === dishId)?.name ?? 'that dish';
+    const entries = [
+      ...(dish?.eaters ?? []).map(e => ({ kind: e.kind, id: e.id })),
+      ...unassigned.map(r => ({ kind: r.kind, id: r.id })),
+    ];
+    setBusy(true);
+    try {
+      await api.post('/attendance/matrix/assign-item', { date, meal_type: meal, menu_item_id: dishId, entries });
+      toast.success(`${unassigned.length} given ${name}`);
+      setBulkDishId(0);
+      await refresh();
+    } catch (err) { toast.error(getErrorMessage(err, 'Failed to assign the dish')); }
+    finally { setBusy(false); }
   };
 
   const handleCopyLast = async () => {
@@ -334,10 +360,6 @@ export function MealsBoard() {
         </div>
         <Input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-40" />
         <div className="flex-1" />
-        <Button variant="outline" size="sm" disabled={busy || locked} onClick={handleCopyLast}
-          title="Give everyone present the dish they had last time this meal ran">
-          <RotateCcw size={14} className="mr-1" /> Same as last time
-        </Button>
         <Button size="sm" onClick={() => setSpecialOpen(true)}><Plus size={14} className="mr-1" /> Special Order</Button>
       </div>
 
@@ -382,9 +404,28 @@ export function MealsBoard() {
             {/* "Needs a dish" is work to do, so it lives in the work column
                 instead of a separate warning banner further up the page. */}
             {unassigned.length > 0 && !locked && (
-              <div className="rounded-md border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-2.5 space-y-1.5">
-                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">{unassigned.length} need a dish</p>
-                {unassigned.map(r => (
+              <div className="rounded-md border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-2.5 space-y-2">
+                <p className="text-sm font-semibold text-amber-700 dark:text-amber-400">{unassigned.length} need a dish</p>
+                {/* Fill everyone at once first; the per-person picks below are
+                    only for the exceptions. */}
+                <div className="space-y-1.5 rounded border border-amber-200 dark:border-amber-900 bg-background/70 p-2">
+                  <Button size="sm" variant="outline" className="w-full h-8 justify-start" disabled={busy} onClick={handleCopyLast}
+                    title="Give each person the dish they had the last time this meal ran">
+                    <RotateCcw size={14} className="mr-1.5" /> Same as last time
+                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <select className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-sm"
+                      value={bulkDishId} onChange={e => setBulkDishId(Number(e.target.value))} aria-label="Dish for everyone left">
+                      <option value="0">Everyone left gets…</option>
+                      {board?.menu_options.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                    </select>
+                    <Button size="sm" className="h-8 shrink-0" disabled={busy || !bulkDishId} onClick={() => assignAllToDish(bulkDishId)}>
+                      Give all {unassigned.length}
+                    </Button>
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">Or pick one by one:</p>
+                {(showAllUnassigned || unassigned.length <= UNASSIGNED_PREVIEW + 1 ? unassigned : unassigned.slice(0, UNASSIGNED_PREVIEW)).map(r => (
                   <div key={`${r.kind}-${r.id}`} className="flex items-center justify-between gap-1.5">
                     <span className="text-xs truncate">{r.name}</span>
                     <select className="h-6 rounded border border-input bg-background px-1 text-[11px] shrink-0" defaultValue="0"
@@ -394,6 +435,12 @@ export function MealsBoard() {
                     </select>
                   </div>
                 ))}
+                {unassigned.length > UNASSIGNED_PREVIEW + 1 && (
+                  <button type="button" className="text-xs font-medium underline text-amber-700 dark:text-amber-400"
+                    onClick={() => setShowAllUnassigned(v => !v)}>
+                    {showAllUnassigned ? 'Show fewer' : `Show all ${unassigned.length}`}
+                  </button>
+                )}
               </div>
             )}
 

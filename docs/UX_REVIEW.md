@@ -6,6 +6,8 @@ Each finding gives **where** it is, **what I saw**, **why it costs** the user, a
 
 > **Fixed so far (10 Dec, not yet committed):** #1 demo logins now appear only in dev builds and the admin password hint is gone · #2 a refresh keeps you signed in (closing the tab still signs you out) · #3 every past, uncancelled, unbilled event is listed on Clerk Desk → Events with a "Still marked Booked" warning, the Events page shows a "Past, still open" section, and billing an event closes it as completed · #4 the Checkout badge counts guests (18), and the dashboard tiles are now "Guest bills to settle" and "All bills to collect: 18 guests · 17 member bills".
 
+> **Also fixed (10 Dec, not yet committed):** #5 the kitchen has one hand-off action, "Send bill to clerk", on the Orders tab, the Charges tab and the meal breakdown; the old Finalize is gone, so every send now checks for open orders and records the totals, and the clerk and booking desk read "Kitchen sent the food bill" · #6 the Meals tab's "need a dish" box fills everyone at once ("Same as last time" or "Everyone left gets [dish] → Give all 24"); one-by-one picks show 5 names with "Show all". Dishes are not pre-filled silently, because a dish is what the diner is billed for.
+
 ---
 
 ## Top 10, in order

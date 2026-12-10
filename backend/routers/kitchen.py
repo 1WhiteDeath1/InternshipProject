@@ -1053,28 +1053,13 @@ async def kitchen_departures(db: Session = Depends(get_db), current_user=Depends
 
 @router.post("/departures/{booking_id}/finalize")
 async def finalize_kitchen_departure(booking_id: int, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    if not check_permission(current_user, "kitchen", "edit"):
-        raise HTTPException(status_code=403, detail="Permission denied")
+    """Kept for older clients only. It used to be a second, weaker way to say
+    "this guest's food bill is final" (no open-order check, no totals
+    snapshot). There is now one action - send-to-clerk - and this is an alias
+    for it, so both paths can never disagree again."""
+    await send_to_clerk("room", booking_id, KitchenHandoffCreate(), request, db, current_user)
+    db.expire_all()
     booking = db.query(Booking).filter(Booking.id == booking_id).first()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    if booking.status.value != "checked_in":
-        raise HTTPException(status_code=400, detail="Only a checked-in guest can be finalized for checkout")
-
-    before = serialize_model(booking)
-    booking.kitchen_finalized_at = datetime.utcnow()
-    booking.kitchen_finalized_by = current_user.id
-    db.commit()
-    db.refresh(booking)
-
-    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "bookings", booking.id,
-              before_state=before, after_state=serialize_model(booking), ip_address=request.client.host)
-    create_alert(
-        db, f"Mess charges finalized: {booking.guest_name}",
-        f"{current_user.full_name} confirmed {booking.guest_name}'s (Room {booking.room.room_number if booking.room else '-'}) "
-        f"mess/gas charges are final - ready to check out.",
-        AlertSeverity.LOW, "kitchen", "booking", booking.id,
-    )
     return {"kitchen_finalized_at": booking.kitchen_finalized_at, "kitchen_finalized_by_name": current_user.full_name}
 
 

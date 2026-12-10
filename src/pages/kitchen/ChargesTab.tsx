@@ -18,7 +18,8 @@ import { SpecialOrderDialog, type SpecialOrderPreset } from '@/components/Specia
 /* Charges = what used to be two tabs, "Mess Charges Overview" and
    "Departures". Departures was never a different dataset - it's this same
    list filtered to who's leaving today - so it's a filter chip here instead
-   of a whole tab, and the finalize action moved onto the row itself.
+   of a whole tab, and "Send bill to clerk" (the same action as on the
+   Orders tab) sits on the row itself.
 
    Rows sort by what needs a decision (departing and not yet signed off)
    rather than alphabetically, so at 130 diners the handful that actually
@@ -127,12 +128,14 @@ export function ChargesTab() {
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update the rate')); }
   };
 
-  const handleFinalize = async (bookingId: number) => {
+  // One hand-off action for the whole kitchen: the same call as the Orders
+  // tab's "Send bill to clerk" (it refuses while orders are still open).
+  const handleSendToClerk = async (bookingId: number) => {
     try {
-      await api.post(`/kitchen/departures/${bookingId}/finalize`);
-      toast.success('Mess/gas charges marked final — Clerk notified');
+      await api.post(`/kitchen/desk/room/${bookingId}/send-to-clerk`, {});
+      toast.success('Food bill sent to the clerk');
       fetchAll();
-    } catch (err) { toast.error(getErrorMessage(err, 'Failed to finalize')); }
+    } catch (err) { toast.error(getErrorMessage(err, 'Could not send the bill')); }
   };
 
   const openSpecial = (r: OverviewRow) => {
@@ -152,7 +155,7 @@ export function ChargesTab() {
       {needsSignoff > 0 && (
         <div className="flex items-center gap-2 rounded-md border border-blue-300 bg-blue-50 dark:bg-blue-950/20 px-3 py-2 text-sm text-blue-800 dark:text-blue-300">
           <LogOut size={16} />
-          {needsSignoff} guest{needsSignoff === 1 ? '' : 's'} leaving today still need your sign-off.
+          <span><b>{needsSignoff}</b> guest{needsSignoff === 1 ? ' is' : 's are'} checking out and the food bill hasn't been sent to the clerk yet.</span>
           <button type="button" className="underline font-medium" onClick={() => setFilter('departing')}>Show them</button>
         </div>
       )}
@@ -235,8 +238,9 @@ export function ChargesTab() {
                           <Button size="sm" variant="ghost" onClick={() => setBreakdownTarget(r)}>Breakdown</Button>
                         )}
                         {r.is_departing && (
-                          <Button size="sm" disabled={!!r.kitchen_finalized_by_name} onClick={() => handleFinalize(r.consumer_id)}>
-                            {r.kitchen_finalized_by_name ? 'Finalized' : 'Finalize'}
+                          <Button size="sm" disabled={!!r.kitchen_finalized_by_name} onClick={() => handleSendToClerk(r.consumer_id)}
+                            title={r.kitchen_finalized_by_name ? `Sent by ${r.kitchen_finalized_by_name}` : ''}>
+                            {r.kitchen_finalized_by_name ? 'Sent to clerk ✓' : 'Send bill to clerk'}
                           </Button>
                         )}
                       </div>

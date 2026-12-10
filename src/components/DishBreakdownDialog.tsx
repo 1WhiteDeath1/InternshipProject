@@ -88,10 +88,10 @@ export function DishBreakdownDialog({
   const handleFinalize = async () => {
     setFinalizing(true);
     try {
-      await api.post(`/kitchen/departures/${bookingId}/finalize`);
-      toast.success('Marked mess/gas charges final — Clerk notified');
+      await api.post(`/kitchen/desk/room/${bookingId}/send-to-clerk`, {});
+      toast.success('Food bill sent to the clerk');
       onFinalized();
-    } catch (err) { toast.error(getErrorMessage(err, 'Failed to finalize')); }
+    } catch (err) { toast.error(getErrorMessage(err, 'Could not send the bill')); }
     finally { setFinalizing(false); }
   };
 
@@ -106,7 +106,7 @@ export function DishBreakdownDialog({
                 <LogOut size={15} /> Checking out today/overdue
               </span>
               <Button size="sm" disabled={!!kitchenFinalizedByName || finalizing} onClick={handleFinalize}>
-                {kitchenFinalizedByName ? `Finalized by ${kitchenFinalizedByName}` : finalizing ? 'Working…' : 'Finalize & Notify Clerk'}
+                {kitchenFinalizedByName ? `Sent to clerk by ${kitchenFinalizedByName}` : finalizing ? 'Sending…' : 'Send bill to clerk'}
               </Button>
             </div>
           )}

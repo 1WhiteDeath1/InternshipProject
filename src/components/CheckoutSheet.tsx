@@ -329,7 +329,7 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
                     {balance.kitchen_finalized_by_name
                       ? <CheckCircle2 size={13} className="text-emerald-600" />
                       : <Circle size={13} />}
-                    Kitchen{balance.kitchen_finalized_by_name ? `: finalized by ${balance.kitchen_finalized_by_name}` : ': not finalized'}
+                    {balance.kitchen_finalized_by_name ? `Kitchen sent the food bill (${balance.kitchen_finalized_by_name})` : "Kitchen hasn't sent the food bill yet"}
                   </span>
                   <span className="flex items-center gap-1">
                     {balance.booking_finalized_by_name
