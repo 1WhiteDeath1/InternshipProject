@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/useAuth';
 import { hasPermission } from '@/contexts/auth-context';
@@ -24,6 +24,8 @@ type Tab = 'overview' | 'ag' | 'expenses';
 export default function Finance() {
   const { user } = useAuth();
   const canMoney = hasPermission(user, 'billing', 'view');
+  const canDataExport = hasPermission(user, 'data_exports', 'view');
+  const navigate = useNavigate();
   const canExpenses = hasPermission(user, 'clerk_desk', 'view');
   const [params, setParams] = useSearchParams();
   const allowed = useMemo<Tab[]>(() => [...(canMoney ? ['overview', 'ag'] as Tab[] : []), ...(canExpenses ? ['expenses'] as Tab[] : [])], [canMoney, canExpenses]);
@@ -125,6 +127,10 @@ export default function Finance() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => exportFile('ag-xlsx')}>AG Branch report (Excel)</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => exportFile('ag-pdf')}>AG Branch report (PDF)</DropdownMenuItem>
+                {canDataExport && <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => navigate('/exports')}>More exports… (choose any data)</DropdownMenuItem>
+                </>}
               </DropdownMenuContent>
             </DropdownMenu>
           )}

@@ -34,11 +34,12 @@ from backend.models.events import Event, EventMenuItem, EventSetMenu, EventSetMe
 from backend.models.directives import Directive
 from backend.models.accounts import PaymentReceipt, CustomerCredit, BillTemplate
 from backend.models.dashboards import DashboardLayout, DashboardTemplate, DashboardRoleDefault
+from backend.models.data_exports import ExportTemplate, ExportRequest, ExportRun
 
 __all__ = [
     "KitchenBillHandoff", "SPECIAL_ORDER_ITEM_NAME",
     "PaymentReceipt", "CustomerCredit", "BillTemplate",
-    "DashboardLayout", "DashboardTemplate", "DashboardRoleDefault",
+    "DashboardLayout", "DashboardTemplate", "DashboardRoleDefault", "ExportTemplate", "ExportRequest", "ExportRun",
     "UserStatus", "BookingStatus", "RoomStatus", "RoomType", "InvoiceStatus",
     "WasteCategory", "AlertSeverity", "AlertStatus", "AuditAction",
     "MessCategory", "MemberStatus", "ClientCategory", "MealType", "AttendanceStatus", "DiningStatus",

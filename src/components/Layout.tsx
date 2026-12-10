@@ -81,6 +81,7 @@ function SidebarNav() {
   const location = useLocation();
   const [alertCount, setAlertCount] = useState(0);
   const [directiveCount, setDirectiveCount] = useState(0);
+  const [exportReadyCount, setExportReadyCount] = useState(0);
 
   useEffect(() => {
     // Alerts and Approvals share one nav item/badge now (Alerts.tsx, tabbed)
@@ -91,15 +92,20 @@ function SidebarNav() {
     const canAlerts = hasPermission(user, 'alerts', 'view');
     const canBillingApprove = hasPermission(user, 'billing', 'approve');
     const canMenuApprove = hasPermission(user, 'menu', 'approve');
-    if (!canAlerts && !canBillingApprove && !canMenuApprove) return;
+    // Data Export: pending requests (approvers) join the Alerts badge;
+    // approved-but-not-downloaded ones badge the Data Export item.
+    const canExports = hasPermission(user, 'data_exports', 'view');
+    if (!canAlerts && !canBillingApprove && !canMenuApprove && !canExports) return;
     const fetchCount = async () => {
       try {
-        const [alertsRes, billRes, menuRes] = await Promise.all([
+        const [alertsRes, billRes, menuRes, exportRes] = await Promise.all([
           canAlerts ? api.get('/alerts/unread-count') : Promise.resolve({ data: { count: 0 } }),
           canBillingApprove ? api.get('/billing/edit-requests?status=pending') : Promise.resolve({ data: [] }),
           canMenuApprove ? api.get('/kitchen/menu/edit-requests?status=pending') : Promise.resolve({ data: [] }),
+          canExports ? api.get('/exports/requests/summary') : Promise.resolve({ data: { pending: 0, ready: 0 } }),
         ]);
-        setAlertCount(alertsRes.data.count + (billRes.data?.length || 0) + (menuRes.data?.length || 0));
+        setAlertCount(alertsRes.data.count + (billRes.data?.length || 0) + (menuRes.data?.length || 0) + (exportRes.data?.pending || 0));
+        setExportReadyCount(exportRes.data?.ready || 0);
       } catch { /* silent - badge just stays at its last known value */ }
     };
     fetchCount();
@@ -136,7 +142,7 @@ function SidebarNav() {
   const renderItem = (item: NavItem) => {
     const isActive = location.pathname === item.path;
     const Icon = item.icon;
-    const badgeCount = item.badge === 'alertCount' ? alertCount : item.badge === 'directiveCount' ? directiveCount : 0;
+    const badgeCount = item.badge === 'alertCount' ? alertCount : item.badge === 'directiveCount' ? directiveCount : item.badge === 'exportReadyCount' ? exportReadyCount : 0;
     return (
       <SidebarMenuItem key={item.path}>
         <SidebarMenuButton isActive={isActive} tooltip={item.label} onClick={() => navigate(item.path)}>
@@ -144,7 +150,7 @@ function SidebarNav() {
           <span>{item.label}</span>
         </SidebarMenuButton>
         {badgeCount > 0 && (
-          <SidebarMenuBadge className={item.badge === 'alertCount' ? 'bg-red-500 text-white' : 'bg-violet-500 text-white'}>
+          <SidebarMenuBadge className={item.badge === 'alertCount' ? 'bg-red-500 text-white' : item.badge === 'exportReadyCount' ? 'bg-emerald-600 text-white' : 'bg-violet-500 text-white'}>
             {badgeCount}
           </SidebarMenuBadge>
         )}
@@ -253,7 +259,8 @@ export default function Layout() {
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset>
+      {/* min-w-0: a wide table scrolls inside the page instead of widening the whole app past the window */}
+      <SidebarInset className="min-w-0">
         {/* Top Bar */}
         <header className="h-16 bg-card border-b border-border flex items-center px-4 sm:px-6 justify-between flex-shrink-0 gap-3">
           <div className="flex items-center gap-3 min-w-0">

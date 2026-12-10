@@ -2,7 +2,7 @@ import {
   LayoutDashboard, Package, BedDouble, Receipt,
   Shield, Users, UserCog, ClipboardList, Bell, BarChart3,
   Settings, FileUp, IdCard, Wallet, ChefHat, LayoutGrid, Contact, UserCircle2,
-  TrendingUp, CalendarDays, MessageSquare, Scale,
+  TrendingUp, CalendarDays, MessageSquare, Scale, FileDown,
 } from 'lucide-react';
 
 export interface Permission { module: string; action: string }
@@ -12,7 +12,7 @@ export interface NavItem {
   label: string;
   icon: typeof LayoutDashboard;
   feature?: string | null;
-  badge?: 'alertCount' | 'directiveCount';
+  badge?: 'alertCount' | 'directiveCount' | 'exportReadyCount';
   requiredPermission?: Permission;
   requiredPermissionAny?: Permission[];
   requiredPermissionAll?: Permission[];
@@ -70,6 +70,9 @@ export const navItems: NavItem[] = [
   // Income & Cost, the AG Branch report and Expenses live together on one
   // Finance page (tabs, one shared period picker) - see pages/finance/.
   { path: '/finance', label: 'Finance', icon: Scale, feature: null, requiredPermissionAny: [{ module: 'billing', action: 'view' }, { module: 'clerk_desk', action: 'view' }], group: 'Front Desk & Billing' },
+  // Self-serve export builder over every area's data (backend/services/exports/).
+  // Sensitive columns need the Manager's per-export approval.
+  { path: '/exports', label: 'Data Export', icon: FileDown, feature: null, badge: 'exportReadyCount', requiredPermission: { module: 'data_exports', action: 'view' }, group: 'Front Desk & Billing' },
 
   // --- Kitchen & stock operations (Kitchen NCO) ---
   { path: '/kitchen', label: 'Kitchen', icon: ChefHat, feature: 'kitchen_module', requiredPermission: { module: 'kitchen', action: 'view' }, group: 'Kitchen & Stock' },
@@ -116,7 +119,7 @@ export const navItems: NavItem[] = [
   // of the three permissions that unlock a tab there, so e.g. Deputy
   // Manager (menu:approve only, no alerts:view) still reaches their Menu
   // Changes queue instead of losing the nav item entirely.
-  { path: '/alerts', label: 'Alerts & Approvals', icon: Bell, badge: 'alertCount', requiredPermissionAny: [{ module: 'alerts', action: 'view' }, { module: 'billing', action: 'approve' }, { module: 'menu', action: 'approve' }], group: 'Action Queue' },
+  { path: '/alerts', label: 'Alerts & Approvals', icon: Bell, badge: 'alertCount', requiredPermissionAny: [{ module: 'alerts', action: 'view' }, { module: 'billing', action: 'approve' }, { module: 'menu', action: 'approve' }, { module: 'data_exports', action: 'approve' }], group: 'Action Queue' },
   { path: '/directives', label: 'Directives', icon: MessageSquare, badge: 'directiveCount', requiredPermission: { module: 'directives', action: 'view' }, group: 'Action Queue' },
 
   // --- Analysis: the deep dive, not a daily stop ---

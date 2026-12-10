@@ -11,7 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import { Plus, Shield } from 'lucide-react';
 
-const MODULES = ['inventory', 'procurement', 'bookings', 'billing', 'security', 'users', 'reports'];
+const MODULES = ['inventory', 'procurement', 'bookings', 'billing', 'security', 'users', 'reports', 'data_exports'];
 const ACTIONS = ['view', 'create', 'edit', 'approve'];
 
 interface Permission {

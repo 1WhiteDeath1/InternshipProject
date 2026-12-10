@@ -81,6 +81,9 @@ _ROLE_PERMISSIONS = {
         # account can always arrange its own board and keep private
         # templates without any permission - this only gates the shared bits.
         "dashboards": "EA",
+        # Data Export: approves Clerk requests for sensitive data (phone, ID,
+        # addresses, audit/security records) and can export it directly.
+        "data_exports": "VCA",
     },
     # Acting-manager oversight. Same shape as Manager MINUS: users/roles (no access
     # admin), audit + alerts (no logs), members (PII), and discount authority. Keeps
@@ -112,6 +115,9 @@ _ROLE_PERMISSIONS = {
     # money-facing or front-desk staff (see Booking NCO below).
     "Clerk": {
         "clerk_desk": "VCE", "billing": "VCE", "mess_billing": "VCEA",
+        # Data Export: any non-personal data; sensitive data only through a
+        # Manager-approved request (backend/routers/data_exports.py).
+        "data_exports": "VC",
         "members": "V", "tariffs": "V", "womens_bloc_rates": "V",
         # View-only - needs to see which events are completed and ready to
         # invoice; the actual invoice-generation endpoint is gated on

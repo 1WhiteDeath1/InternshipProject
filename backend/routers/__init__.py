@@ -28,3 +28,4 @@ from backend.routers.directives import router as directives_router
 from backend.routers.expenses import router as expenses_router
 from backend.routers.accounts import router as accounts_router
 from backend.routers.dashboards import router as dashboards_router
+from backend.routers.data_exports import router as data_exports_router

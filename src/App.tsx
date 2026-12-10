@@ -21,6 +21,7 @@ import ClerkMessOnly from '@/pages/clerk-desk/MessOnly';
 import ClerkMembers from '@/pages/clerk-desk/Members';
 import ClerkEvents from '@/pages/clerk-desk/Events';
 import Finance from '@/pages/finance/Finance';
+import DataExport from '@/pages/DataExport';
 import Guests from '@/pages/Guests';
 import Attendants from '@/pages/Attendants';
 import Tariffs from '@/pages/Tariffs';
@@ -70,6 +71,7 @@ function App() {
                   <Route path="events" element={<ClerkEvents />} />
                 </Route>
                 <Route path="/finance" element={<RequirePermission item={navItemByPath('/finance')}><Finance /></RequirePermission>} />
+                <Route path="/exports" element={<RequirePermission item={navItemByPath('/exports')}><DataExport /></RequirePermission>} />
                 {/* Old addresses of the three pages merged into Finance. */}
                 <Route path="/billing-reports" element={<LegacyFinanceRedirect />} />
                 <Route path="/expenses" element={<Navigate to="/finance?tab=expenses" replace />} />
