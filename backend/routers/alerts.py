@@ -1,5 +1,8 @@
 """Alerts router."""
 import json
+from datetime import date
+from typing import Optional
+from backend.date_filters import filter_datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from backend.database import get_db
@@ -13,9 +16,10 @@ router = APIRouter()
 async def list_alerts(
     status: str = "", severity: str = "", module: str = "",
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1),
+    date_from: Optional[date] = None, date_to: Optional[date] = None,
     db: Session = Depends(get_db), current_user=Depends(PermissionChecker("alerts", "view")),
 ):
-    query = db.query(Alert)
+    query = filter_datetime(db.query(Alert), Alert.created_at, date_from, date_to)
     if status:
         query = query.filter(Alert.status == status)
     if severity:

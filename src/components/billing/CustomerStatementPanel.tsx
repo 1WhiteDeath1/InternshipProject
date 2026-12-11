@@ -1,4 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, inRange, isFiltered, type DateRange } from '@/lib/dateRange';
 import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/useAuth';
 import { hasPermission } from '@/contexts/auth-context';
@@ -59,6 +61,7 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
   const [voidBill, setVoidBill] = useState<StatementBill | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [mealsOpen, setMealsOpen] = useState(false);
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const load = useCallback(async () => {
     try { setSt((await api.get(`/accounts/customers/${customer.kind}/${customer.id}`)).data); }
@@ -105,10 +108,13 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
   const canPay = hasPermission(user, 'clerk_desk', 'create');
   const hasOpen = st.bills.some(b => b.balance > 0.005);
   const name = displayName(st.customer.rank, st.customer.name);
+  const shownBills = st.bills.filter(b => inRange(b.date, range));
+  const shownPayments = payments.filter(p => inRange(p.date, range));
+  const shownCredits = st.credits.filter(c => inRange(c.date, range));
   const tabs: { id: Tab; label: string; count: number }[] = [
-    { id: 'bills', label: 'Bills', count: st.bills.length },
-    { id: 'payments', label: 'Payments', count: payments.length },
-    ...(st.can_hold_credit ? [{ id: 'credit' as Tab, label: 'Advance credit', count: st.credits.length }] : []),
+    { id: 'bills', label: 'Bills', count: shownBills.length },
+    { id: 'payments', label: 'Payments', count: shownPayments.length },
+    ...(st.can_hold_credit ? [{ id: 'credit' as Tab, label: 'Advance credit', count: shownCredits.length }] : []),
   ];
 
   return (
@@ -139,6 +145,7 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
       </div>
 
       {/* Segmented tabs - one list on screen at a time, no long scroll */}
+      <div className="flex flex-wrap items-center gap-2">
       <div className="inline-flex rounded-lg bg-muted p-1 gap-1">
         {tabs.map(t => (
           <button key={t.id} type="button" onClick={() => setTab(t.id)}
@@ -147,11 +154,13 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
           </button>
         ))}
       </div>
+      <DateRangeFilter value={range} onChange={setRange} className="ml-auto" />
+      </div>
 
       {tab === 'bills' && (
         <div className="rounded-lg border border-border divide-y divide-border">
-          {st.bills.length === 0 && <p className="p-4 text-muted-foreground text-xs">No bills yet.</p>}
-          {[...st.bills].reverse().map(b => {
+          {shownBills.length === 0 && <p className="p-4 text-muted-foreground text-xs">{isFiltered(range) ? 'No bills in this time frame.' : 'No bills yet.'}</p>}
+          {[...shownBills].reverse().map(b => {
             const k = `${b.type}:${b.id}`;
             const open = expanded.has(k);
             const s = BILL_STATUS[b.status] || { label: b.status, cls: 'bg-muted' };
@@ -194,8 +203,8 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
 
       {tab === 'payments' && (
         <div className="rounded-lg border border-border divide-y divide-border">
-          {payments.length === 0 && <p className="p-4 text-muted-foreground text-xs">No payments yet.</p>}
-          {payments.map(p => (
+          {shownPayments.length === 0 && <p className="p-4 text-muted-foreground text-xs">{isFiltered(range) ? 'No payments in this time frame.' : 'No payments yet.'}</p>}
+          {shownPayments.map(p => (
             <div key={p.key} className="flex items-center gap-3 px-3 py-2">
               <Receipt size={15} className="text-muted-foreground shrink-0" />
               <div className="flex-1 min-w-0"><p className="font-medium">{p.title} <span className="text-xs font-normal text-muted-foreground">· {fmtDate(p.date)}</span></p><p className="text-xs text-muted-foreground truncate">{p.detail}</p></div>
@@ -208,8 +217,8 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
 
       {tab === 'credit' && (
         <div className="rounded-lg border border-border divide-y divide-border">
-          {st.credits.length === 0 && <p className="p-4 text-muted-foreground text-xs">No advance credit movements.</p>}
-          {st.credits.map(c => (
+          {shownCredits.length === 0 && <p className="p-4 text-muted-foreground text-xs">{isFiltered(range) ? 'No advance credit movements in this time frame.' : 'No advance credit movements.'}</p>}
+          {shownCredits.map(c => (
             <div key={c.id} className="flex justify-between px-3 py-2 text-xs">
               <span>{fmtDate(c.date)} · {c.entry_type === 'deposit' ? `Deposit${c.method ? ` (${c.method})` : ''}` : c.entry_type === 'applied' ? 'Used on a bill' : 'Bill adjusted'}{c.notes ? ` — ${c.notes}` : ''}</span>
               <span className={`font-mono ${c.amount >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{c.amount >= 0 ? '+' : '−'}{formatCurrency(Math.abs(c.amount))}</span>

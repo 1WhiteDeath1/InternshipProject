@@ -757,6 +757,7 @@ async def update_rates(data: dict, request: Request, db: Session = Depends(get_d
 async def list_bookings(
     status: str = "", search: str = "", room_id: int = 0, date: date = None,
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1),
+    date_from: date = None, date_to: date = None,
     db: Session = Depends(get_db), current_user=Depends(get_current_user),
 ):
     if not _can_view_rooms(current_user):
@@ -777,6 +778,9 @@ async def list_bookings(
         )
     if room_id:
         query = query.filter(Booking.room_id == room_id)
+    # Time frame: stays that overlap the period.
+    from backend.date_filters import filter_span
+    query = filter_span(query, Booking.check_in, Booking.check_out, date_from, date_to)
 
     total = query.count()
     bookings = query.order_by(Booking.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()

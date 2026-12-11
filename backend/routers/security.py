@@ -1,5 +1,7 @@
 """Security module router."""
-from datetime import datetime, time
+from datetime import date, datetime, time
+from typing import Optional
+from backend.date_filters import filter_datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from backend.database import get_db
@@ -16,11 +18,13 @@ router = APIRouter(dependencies=[Depends(PermissionChecker("security", "view"))]
 @router.get("/logs")
 async def list_security_logs(
     event_type: str = "", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1),
+    date_from: Optional[date] = None, date_to: Optional[date] = None,
     db: Session = Depends(get_db), current_user=Depends(get_current_user),
 ):
     query = db.query(SecurityLog)
     if event_type:
         query = query.filter(SecurityLog.event_type == event_type)
+    query = filter_datetime(query, SecurityLog.timestamp, date_from, date_to)
     total = query.count()
     logs = query.order_by(SecurityLog.timestamp.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {"items": logs, "total": total}
@@ -50,11 +54,13 @@ async def create_security_log(data: SecurityLogCreate, request: Request, db: Ses
 @router.get("/incidents")
 async def list_incidents(
     status: str = "", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1),
+    date_from: Optional[date] = None, date_to: Optional[date] = None,
     db: Session = Depends(get_db), current_user=Depends(get_current_user),
 ):
     query = db.query(IncidentReport)
     if status:
         query = query.filter(IncidentReport.status == status)
+    query = filter_datetime(query, IncidentReport.created_at, date_from, date_to)
     total = query.count()
     incidents = query.order_by(IncidentReport.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {"items": incidents, "total": total}

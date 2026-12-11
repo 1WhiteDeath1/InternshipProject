@@ -17,7 +17,10 @@ import { hasPermission } from '@/contexts/auth-context';
    from a Clerk-made template picked per customer type; every stored charge
    sits on its row, anything the template doesn't list is appended so nothing
    is ever hidden. Flow: edit -> Save -> Make Bill & Print (locks it) -> hand
-   it over -> Receive Payment once the customer says how they'll pay. */
+   it over -> Receive Payment once the customer says how they'll pay.
+   Every template row shows only while the bill is being made or edited.
+   Once it is made - or for anyone who can only view it - the sheet and the
+   printout list just the lines actually charged. */
 
 interface SheetBill { type: 'invoice' | 'mess_bill'; id: number; number: string; label: string; total: number; paid: number; balance: number; status: string; made: boolean; }
 interface SheetLine { key: string; head: string; description: string | null; amount: number; editable: boolean; bill: { type: string; id: number; bill_type: string }; }
@@ -51,6 +54,9 @@ function split(amount: number): [string, string] {
 }
 const rowAmount = (r: GridRow) => (Number(r.rs) || 0) + (Number(r.ps) || 0) / 100;
 const rsText = (n: number) => n ? Math.floor(Math.round(n * 100) / 100).toLocaleString('en-US') : '';
+/** The lines a finished bill shows: what was actually charged. Template
+    placeholders and unkept default amounts are left out. */
+const chargedRows = (rows: GridRow[]) => rows.filter(r => r.head.trim() && !r.suggested && rowAmount(r) !== 0);
 const psText = (n: number) => { if (!n) return ''; const p = Math.round((Math.round(n * 100) / 100 - Math.floor(Math.round(n * 100) / 100)) * 100); return String(p).padStart(2, '0'); };
 
 /** A stored line's description often just repeats its head ("Breakage",
@@ -159,6 +165,9 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
   const credits = (data?.paid || 0) + (data?.discount || 0);
   const net = totalDebit - credits;
   const template = templates.find(t => t.id === templateId);
+  // The full template grid is for whoever is making or editing the bill;
+  // everyone else sees only what was charged.
+  const shown = locked ? chargedRows(rows) : rows;
 
   const update = (uid: string, patch: Partial<GridRow>) =>
     setRows(rs => rs.map(r => r.uid === uid ? { ...r, ...patch, noteEdited: r.noteEdited || patch.description !== undefined, suggested: patch.rs !== undefined || patch.ps !== undefined ? false : r.suggested } : r));
@@ -253,10 +262,14 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
 
               {/* Template picker */}
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-muted-foreground">Template</span>
-                <select className="h-8 rounded-md border border-input bg-background px-2 text-sm" value={templateId ?? ''} onChange={e => switchTemplate(Number(e.target.value))}>
-                  {templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.is_default ? ` (default: ${t.customer_type_label})` : ''}</option>)}
-                </select>
+                {!locked ? (
+                  <>
+                    <span className="text-muted-foreground">Template</span>
+                    <select className="h-8 rounded-md border border-input bg-background px-2 text-sm" value={templateId ?? ''} onChange={e => switchTemplate(Number(e.target.value))}>
+                      {templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.is_default ? ` (default: ${t.customer_type_label})` : ''}</option>)}
+                    </select>
+                  </>
+                ) : <span className="text-muted-foreground">Showing only the charges on this bill.</span>}
                 {canManageTemplates && <Button size="sm" variant="ghost" className="h-8" onClick={() => setManageOpen(true)}><Settings2 size={14} className="mr-1" /> Manage templates</Button>}
                 {!locked && <span className="text-xs text-muted-foreground ml-auto">Type in any white cell · Enter / ↑ ↓ move between rows · amounts in Rs and Ps</span>}
               </div>
@@ -275,15 +288,18 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className="bg-muted/30">
+                    {(!locked || ldb > 0) && <tr className="bg-muted/30">
                       <td className={`${td} px-2 text-muted-foreground`}>0.</td>
                       <td className={`${td} px-2 font-medium`}>Last Debit Balance</td>
                       <td className={`${td} px-2 text-xs text-muted-foreground`}>{ldb > 0 ? 'Other unpaid bills on this account (auto)' : 'Nothing carried forward'}</td>
                       <td className={`${td} px-2 text-right font-mono`}>{rsText(ldb)}</td>
                       <td className={`${td} px-2 text-right font-mono`}>{psText(ldb)}</td>
                       {!locked && <td className={td} />}
-                    </tr>
-                    {rows.map((r, i) => {
+                    </tr>}
+                    {locked && shown.length === 0 && (
+                      <tr><td colSpan={5} className={`${td} px-2 py-2 text-center text-muted-foreground`}>No charges on this bill.</td></tr>
+                    )}
+                    {shown.map((r, i) => {
                       const ro = locked || !r.editable;
                       const custom = !r.key && !template?.rows.some(t => t.label.toLowerCase() === r.head.toLowerCase());
                       return (
@@ -331,14 +347,14 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
                       <td className={`${td} px-2 text-right font-mono`}>{psText(totalDebit)}</td>
                       {!locked && <td className={td} />}
                     </tr>
-                    <tr className="font-normal">
+                    {(!locked || credits > 0) && <tr className="font-normal">
                       <td colSpan={3} className={`${td} px-2 py-1.5 text-right`}>
                         Adv / Credits <span className="text-xs text-muted-foreground">(already paid{data.discount ? ' + discount' : ''})</span>
                       </td>
                       <td className={`${td} px-2 text-right font-mono`}>{rsText(credits)}</td>
                       <td className={`${td} px-2 text-right font-mono`}>{psText(credits)}</td>
                       {!locked && <td className={td} />}
-                    </tr>
+                    </tr>}
                     <tr className="bg-muted/40">
                       <td colSpan={3} className={`${td} px-2 py-1.5 text-right`}>Net Debits</td>
                       <td className={`${td} px-2 text-right font-mono`}>{rsText(Math.max(net, 0)) || '0'}</td>
@@ -393,8 +409,8 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
   );
 }
 
-/** The printed bill - the bill book's own layout, every template row shown
-    (blank where nothing is charged) so it reads like the paper form. */
+/** The printed bill - the bill book's own layout, listing only the lines
+    actually charged (a bill is printed only once it is made). */
 function SheetPrint({ data, rows, totalDebit, credits, onClose }: { data: SheetData; rows: GridRow[]; totalDebit: number; credits: number; onClose: () => void }) {
   const net = Math.max(totalDebit - credits, 0);
   const pcell = 'border border-gray-500 px-2 py-[3px]';
@@ -426,14 +442,14 @@ function SheetPrint({ data, rows, totalDebit, credits, onClose }: { data: SheetD
                 </tr>
               </thead>
               <tbody>
-                <tr>
+                {data.last_debit_balance > 0 && <tr>
                   <td className={`${pcell} w-8`}>0.</td>
                   <td className={pcell}>Last Debit Balance</td>
                   <td className={`${pcell} text-right font-mono`}>{rsText(data.last_debit_balance)}</td>
                   <td className={`${pcell} text-right font-mono`}>{psText(data.last_debit_balance)}</td>
-                </tr>
-                {rows.filter(r => r.head.trim()).map((r, i) => {
-                  const amt = r.suggested ? 0 : rowAmount(r);
+                </tr>}
+                {chargedRows(rows).map((r, i) => {
+                  const amt = rowAmount(r);
                   return (
                     <Fragment key={r.uid}>
                       <tr>
@@ -448,7 +464,7 @@ function SheetPrint({ data, rows, totalDebit, credits, onClose }: { data: SheetD
               </tbody>
               <tfoot>
                 <tr><td colSpan={2} className={`${pcell} text-right font-bold`}>Total Debit</td><td className={`${pcell} text-right font-mono font-bold`}>{rsText(totalDebit) || '0'}</td><td className={`${pcell} text-right font-mono`}>{psText(totalDebit)}</td></tr>
-                <tr><td colSpan={2} className={`${pcell} text-right`}>Adv / Credits</td><td className={`${pcell} text-right font-mono`}>{rsText(credits)}</td><td className={`${pcell} text-right font-mono`}>{psText(credits)}</td></tr>
+                {credits > 0 && <tr><td colSpan={2} className={`${pcell} text-right`}>Adv / Credits</td><td className={`${pcell} text-right font-mono`}>{rsText(credits)}</td><td className={`${pcell} text-right font-mono`}>{psText(credits)}</td></tr>}
                 <tr><td colSpan={2} className={`${pcell} text-right font-bold`}>Net Debits</td><td className={`${pcell} text-right font-mono font-bold`}>{rsText(net) || '0'}</td><td className={`${pcell} text-right font-mono`}>{psText(net)}</td></tr>
               </tfoot>
             </table>

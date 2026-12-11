@@ -7,6 +7,8 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import { MessageSquare, Send, Check } from 'lucide-react';
 
@@ -34,17 +36,18 @@ export default function Directives() {
   const [toRoleId, setToRoleId] = useState('');
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const fetchDirectives = async () => {
     try {
-      const res = await api.get('/directives?page_size=100');
+      const res = await api.get(`/directives?page_size=100${rangeQuery(range)}`);
       setItems(res.data.items);
     } catch { toast.error('Failed to load directives'); }
   };
 
   useEffect(() => {
     queueMicrotask(() => { setLoading(true); fetchDirectives().finally(() => setLoading(false)); });
-  }, []);
+  }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!canSend) return;
@@ -101,6 +104,7 @@ export default function Directives() {
         </Card>
       )}
 
+      <DateRangeFilter label="Sent" value={range} onChange={setRange} />
       <Card>
         <CardContent className="p-0 divide-y">
           {loading && <p className="text-center py-8 text-muted-foreground">Loading directives...</p>}

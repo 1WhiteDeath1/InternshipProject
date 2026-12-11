@@ -13,7 +13,10 @@ import { formatCurrency } from '@/lib/currency';
 import { type CustomerRef } from '@/components/billing/SettlementDialog';
 import { TemplateManager } from '@/components/billing/TemplateManager';
 import { CustomerStatementPanel } from '@/components/billing/CustomerStatementPanel';
+import { CustomerProfilePanel } from '@/components/billing/CustomerProfilePanel';
 import { displayName } from '@/lib/names';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 
 /* Customer Billing History - replaces the old separate Billing and Mess
    Billing pages: every guest and member in one searchable list with where
@@ -41,7 +44,11 @@ export default function CustomerBilling() {
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
-  const [type, setType] = useState('all');
+  const [type, setType] = useState(() => {
+    const t = new URLSearchParams(window.location.search).get('type');
+    return t === 'guest' || t === 'member' ? t : 'all';
+  });
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<CustomerRef | null>(null);
@@ -50,7 +57,7 @@ export default function CustomerBilling() {
 
   const fetchList = async () => {
     try {
-      const res = await api.get(`/accounts/customers?search=${encodeURIComponent(search)}&status=${status}&type=${type}&page=${page}&page_size=${pageSize}`);
+      const res = await api.get(`/accounts/customers?search=${encodeURIComponent(search)}&status=${status}&type=${type}&page=${page}&page_size=${pageSize}${rangeQuery(range)}`);
       setRows(res.data.items); setTotal(res.data.total); setSummary(res.data.summary);
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to load customers')); }
     finally { setLoading(false); }
@@ -59,7 +66,7 @@ export default function CustomerBilling() {
   useEffect(() => {
     const t = setTimeout(fetchList, search ? 250 : 0);
     return () => clearTimeout(t);
-  }, [search, status, type, page]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [search, status, type, page, range]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const canTemplates = hasPermission(user, 'billing', 'edit') || hasPermission(user, 'clerk_desk', 'edit');
@@ -71,7 +78,7 @@ export default function CustomerBilling() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Customer Billing</h1>
-          <p className="text-sm text-muted-foreground">Every guest and member — what they've been billed, paid, still owe, and hold as advance.</p>
+          <p className="text-sm text-muted-foreground">Every guest and member — what they've been billed, paid, still owe and hold as advance. Open anyone for their receipts and stays.</p>
           {viewOnly && <p className="text-xs text-muted-foreground mt-1">View only — payments, advances and bill changes are recorded by the Clerk.</p>}
         </div>
         {canTemplates && <Button variant="outline" onClick={() => setTemplatesOpen(true)}><LayoutTemplate size={16} className="mr-1.5" /> Bill templates</Button>}
@@ -102,6 +109,7 @@ export default function CustomerBilling() {
         <select className="h-9 rounded-md border border-input bg-background px-2 text-sm" value={type} onChange={e => { setType(e.target.value); setPage(1); }}>
           <option value="all">Guests & members</option><option value="guest">Guests</option><option value="member">Members</option>
         </select>
+        <DateRangeFilter label="Active" value={range} onChange={r => { setRange(r); setPage(1); }} />
       </div>
 
       <Card><CardContent className="p-0">
@@ -146,8 +154,18 @@ export default function CustomerBilling() {
 }
 
 function CustomerStatement({ customer, onClose, onChanged }: { customer: CustomerRef; onClose: () => void; onChanged: () => void }) {
+  const { user } = useAuth();
   const [name, setName] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  // Account = the money; Profile & stays = who they are and when they stayed,
+  // the proof behind the bills. Profile only for roles that may see identity
+  // details (Manager for guests; any members:view role for members).
+  const showProfile = customer.kind === 'guest' ? hasPermission(user, 'guests', 'view')
+    : customer.kind === 'member' ? hasPermission(user, 'members', 'view') : false;
+  const [tab, setTab] = useState<'account' | 'profile'>('account');
+  // A Manager category override re-prices a bill - remount the account so it
+  // shows the new figures.
+  const [accountKey, setAccountKey] = useState(0);
   useEffect(() => {
     api.get(`/accounts/customers/${customer.kind}/${customer.id}`).then(r => setName(displayName(r.data.customer.rank, r.data.customer.name))).catch(() => {});
   }, [customer.kind, customer.id]);
@@ -159,7 +177,21 @@ function CustomerStatement({ customer, onClose, onChanged }: { customer: Custome
     <Sheet open onOpenChange={o => { if (!o && !modalOpen) onClose(); }}>
       <SheetContent className={`w-full sm:max-w-2xl overflow-y-auto ${modalOpen ? 'invisible' : ''}`}>
         <SheetHeader><SheetTitle>{name || 'Customer'}</SheetTitle></SheetHeader>
-        <div className="px-4 pb-6"><CustomerStatementPanel customer={customer} onChanged={onChanged} onModalChange={setModalOpen} /></div>
+        <div className="px-4 pb-6 space-y-4">
+          {showProfile && (
+            <div className="flex border-b border-border">
+              {([['account', 'Account & receipts'], ['profile', customer.kind === 'member' ? 'Profile & rooms' : 'Profile & stays']] as const).map(([id, label]) => (
+                <button key={id} type="button" onClick={() => setTab(id)}
+                  className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${tab === id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {tab === 'account' || !showProfile
+            ? <CustomerStatementPanel key={accountKey} customer={customer} onChanged={onChanged} onModalChange={setModalOpen} />
+            : <CustomerProfilePanel customer={customer} onChanged={() => { setAccountKey(k => k + 1); onChanged(); }} />}
+        </div>
       </SheetContent>
     </Sheet>
   );

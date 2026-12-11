@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import { Search, LogIn, LogOut, Ban, UserX, TimerOff, Globe } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
@@ -23,13 +25,14 @@ export default function BookingsListTab({ onChanged, readOnly }: BookingsListTab
   const navigate = useNavigate();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [search, setSearch] = useState('');
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
   const [loading, setLoading] = useState(true);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   const fetchBookings = useCallback(async () => {
-    try { const res = await api.get(`/bookings?search=${encodeURIComponent(search)}`); setBookings(res.data.items); }
+    try { const res = await api.get(`/bookings?search=${encodeURIComponent(search)}&page_size=100${rangeQuery(range)}`); setBookings(res.data.items); }
     catch { toast.error('Failed to load bookings'); }
-  }, [search]);
+  }, [search, range]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -78,7 +81,10 @@ export default function BookingsListTab({ onChanged, readOnly }: BookingsListTab
 
   return (
     <div>
-      <div className="relative max-w-sm mb-4"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} /><Input placeholder="Search bookings..." value={search} onChange={e => setSearch(e.target.value)} className="pl-10" /></div>
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <div className="relative max-w-sm flex-1 min-w-60"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} /><Input placeholder="Search bookings..." value={search} onChange={e => setSearch(e.target.value)} className="pl-10" /></div>
+        <DateRangeFilter label="Staying" value={range} onChange={setRange} />
+      </div>
       <Card>
         <CardContent className="p-0">
           <Table>

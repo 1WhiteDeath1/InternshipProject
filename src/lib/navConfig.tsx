@@ -99,7 +99,10 @@ export const navItems: NavItem[] = [
   { path: '/security', label: 'Security', icon: Shield, feature: null, requiredPermission: { module: 'security', action: 'view' }, group: 'Operations' },
 
   // --- Reference & lookup ---
-  { path: '/guests', label: 'Guests', icon: Contact, feature: null, requiredPermission: { module: 'guests', action: 'view' }, group: 'Directory' },
+  // Folded into Customer Billing (its drawer's "Profile & stays" tab) so a
+  // customer's money, receipts and stays are in one place. Kept (hidden) so
+  // /guests still resolves and redirects there.
+  { path: '/guests', label: 'Guests', icon: Contact, feature: null, requiredPermission: { module: 'guests', action: 'view' }, group: 'Directory', hidden: true },
   { path: '/attendants', label: 'Attendants', icon: UserCircle2, feature: null, requiredPermission: { module: 'attendants', action: 'view' }, group: 'Directory' },
 
   // --- Policy & standing authority (Manager) ---
