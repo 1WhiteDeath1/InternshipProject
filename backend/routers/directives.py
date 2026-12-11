@@ -1,5 +1,7 @@
 """Directives router: one-way Manager -> role instruction feed."""
-from datetime import datetime
+from datetime import date, datetime
+from typing import Optional
+from backend.date_filters import filter_datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from backend.database import get_db
@@ -25,6 +27,7 @@ def _out(d: Directive) -> dict:
 @router.get("")
 async def list_directives(
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+    date_from: Optional[date] = None, date_to: Optional[date] = None,
     db: Session = Depends(get_db), current_user=Depends(get_current_user),
 ):
     """A user sees directives addressed to their own role, plus (if they can
@@ -37,6 +40,7 @@ async def list_directives(
         query = query.filter((Directive.to_role_id == current_user.role_id) | (Directive.from_user_id == current_user.id))
     else:
         query = query.filter(Directive.to_role_id == current_user.role_id)
+    query = filter_datetime(query, Directive.created_at, date_from, date_to)
     total = query.count()
     items = query.order_by(Directive.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {"items": [_out(d) for d in items], "total": total, "page": page, "page_size": page_size}

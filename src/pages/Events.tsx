@@ -11,6 +11,8 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, inRange, isFiltered, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import {
   CalendarDays, Plus, Users, MapPin, Wallet, BookOpen,
@@ -443,6 +445,7 @@ export default function Events() {
   // on every render, so the open detail dialog automatically sees the latest
   // copy after fetchEvents() re-runs, no synchronizing effect needed.
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const fetchEvents = async () => {
     try { const res = await api.get('/events'); setEvents(res.data.items || []); }
@@ -453,10 +456,13 @@ export default function Events() {
 
   const selected = selectedId !== null ? (events.find(e => e.id === selectedId) ?? null) : null;
 
-  const leftOpen = events.filter(e => isEventLeftOpen(e));
-  const active = events.filter(e => e.status !== 'cancelled' && e.status !== 'completed' && !isEventLeftOpen(e));
-  const completed = events.filter(e => e.status === 'completed');
-  const cancelled = events.filter(e => e.status === 'cancelled');
+  // The time frame narrows the List tab by event date; the Calendar tab has
+  // its own month navigation.
+  const listed = events.filter(e => inRange(e.event_date, range));
+  const leftOpen = listed.filter(e => isEventLeftOpen(e));
+  const active = listed.filter(e => e.status !== 'cancelled' && e.status !== 'completed' && !isEventLeftOpen(e));
+  const completed = listed.filter(e => e.status === 'completed');
+  const cancelled = listed.filter(e => e.status === 'cancelled');
 
   const EventCard = ({ e }: { e: EventItem }) => (
     <Card className="cursor-pointer hover:shadow-md transition-all" onClick={() => setSelectedId(e.id)}>
@@ -491,7 +497,9 @@ export default function Events() {
           </TabsList>
 
           <TabsContent value="list" className="space-y-6 mt-4">
+            <DateRangeFilter label="Event date" value={range} onChange={setRange} />
             {events.length === 0 && <p className="text-sm text-muted-foreground">No events booked yet.</p>}
+            {events.length > 0 && listed.length === 0 && isFiltered(range) && <p className="text-sm text-muted-foreground">No events in this time frame.</p>}
 
             {leftOpen.length > 0 && (
               <div>

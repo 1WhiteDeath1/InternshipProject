@@ -50,7 +50,7 @@ CUSTOMER_TYPES = [
     {"value": "member_jcos", "label": "Member - JCO"},
     {"value": "member_ors", "label": "Member - OR"},
 ]
-_CUSTOMER_TYPE_LABELS = {c["value"]: c["label"] for c in CUSTOMER_TYPES}
+_CUSTOMER_TYPE_LABELS = {c["value"]: c["label"] for c in CUSTOMER_TYPES} | {"guest_no_bill": "Guest - no bills yet"}
 
 
 def _can_view(user) -> bool:
@@ -205,6 +205,7 @@ async def list_customers(
     search: str = "", status: str = Query("all", pattern="^(all|outstanding|credit|settled)$"),
     type: str = Query("all", pattern="^(all|guest|member)$"),
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+    date_from: Optional[date] = None, date_to: Optional[date] = None,
     db: Session = Depends(get_db), current_user=Depends(get_current_user),
 ):
     """Customer Billing History - every guest identity and member with their
@@ -218,7 +219,7 @@ async def list_customers(
         if key not in acc:
             acc[key] = {"kind": kind, "id": oid, "name": None, "rank": None, "identifier": None, "customer_type": None,
                         "bills_count": 0, "total_billed": 0.0, "total_paid": 0.0, "outstanding": 0.0, "credit": 0.0,
-                        "last_activity": None, "search_blob": ""}
+                        "last_activity": None, "search_blob": "", "dates": set()}
         r = acc[key]
         for k, v in ident.items():
             if v and not r.get(k):
@@ -226,6 +227,8 @@ async def list_customers(
         return r
 
     def touch(r, when):
+        if when:
+            r["dates"].add(when)
         if when and (r["last_activity"] is None or when > r["last_activity"]):
             r["last_activity"] = when
 
@@ -252,6 +255,17 @@ async def list_customers(
             r["outstanding"] += max(total - paid, 0)
             touch(r, inv.issue_date)
             r["search_blob"] += f" {inv.invoice_number} {inv.bill_serial_number or ''} {(b.pa_number or '') if b else ''} {b.room.room_number if b and b.room else ''}"
+
+    if type in ("all", "guest"):
+        # Every guest identity, not only those with a bill - this list is also
+        # the customer directory (it replaced the separate Guests page), so a
+        # guest who is checked in but not yet billed must still be findable.
+        for g in db.query(Guest).all():
+            r = row("guest", g.id, name=g.full_name, identifier=g.id_number or g.phone)
+            if r["customer_type"] is None:
+                r["customer_type"] = "guest_no_bill"
+                touch(r, g.created_at.date() if g.created_at else None)
+            r["search_blob"] += f" {g.phone or ''} {g.id_number or ''}"
 
     if type in ("all", "member"):
         for m in db.query(Member).all():
@@ -283,7 +297,20 @@ async def list_customers(
                 r["credit"] += float(c.amount)
                 touch(r, c.created_at.date() if c.created_at else None)
 
+    # Payments are activity too - "who paid in November" is a time-frame search.
+    if date_from or date_to:
+        for rc in db.query(PaymentReceipt).all():
+            key = ("guest", rc.guest_id) if rc.guest_id else (("member", rc.member_id) if rc.member_id else None)
+            if key and key in acc and rc.created_at:
+                acc[key]["dates"].add(rc.created_at.date())
+
     items = list(acc.values())
+    if date_from or date_to:
+        # Time frame: customers with a bill, payment or advance in the period
+        # (a guest with no bills: when they were first recorded). The figures
+        # stay whole-account, so the outstanding shown is what they owe now.
+        lo, hi = date_from or date.min, date_to or date.max
+        items = [r for r in items if any(lo <= d <= hi for d in r["dates"])]
     for r in items:
         for k in ("total_billed", "total_paid", "outstanding", "credit"):
             r[k] = round(r[k], 2)
@@ -304,6 +331,7 @@ async def list_customers(
     page_items = items[(page - 1) * page_size: page * page_size]
     for r in page_items:
         r.pop("search_blob", None)
+        r.pop("dates", None)
     return {"items": page_items, "total": len(items), "summary": summary}
 
 

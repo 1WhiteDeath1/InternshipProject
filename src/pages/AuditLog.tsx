@@ -5,6 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import { ClipboardList, Download, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/contexts/useAuth';
@@ -31,6 +33,7 @@ export default function AuditLogPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [filters, setFilters] = useState({ action: '', entity_type: '', date_from: '', date_to: '' });
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const fetchLogs = async () => {
     try {
@@ -85,9 +88,8 @@ export default function AuditLogPage() {
           <div className="flex flex-wrap gap-3 items-center">
             <Input placeholder="Action" value={filters.action} onChange={e => setFilters({...filters, action: e.target.value})} className="w-40" />
             <Input placeholder="Entity type" value={filters.entity_type} onChange={e => setFilters({...filters, entity_type: e.target.value})} className="w-40" />
-            <Input type="date" value={filters.date_from} onChange={e => setFilters({...filters, date_from: e.target.value})} className="w-40" />
-            <Input type="date" value={filters.date_to} onChange={e => setFilters({...filters, date_to: e.target.value})} className="w-40" />
-            <Button variant="outline" onClick={() => setFilters({ action: '', entity_type: '', date_from: '', date_to: '' })}>Clear</Button>
+            <DateRangeFilter value={range} onChange={r => { setRange(r); setFilters({ ...filters, date_from: r.from, date_to: r.to }); }} />
+            <Button variant="outline" onClick={() => { setRange(ALL_TIME); setFilters({ action: '', entity_type: '', date_from: '', date_to: '' }); }}>Clear</Button>
           </div>
         </CardContent>
       </Card>

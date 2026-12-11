@@ -185,9 +185,10 @@ export function DietInvoiceView({ billId, onClose }: { billId: number | null; on
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td className="border border-gray-500 px-2 py-1">Standard Mess Meals ({data.man_days} man-days @ {formatCurrency(data.per_head_rate)})</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(data.base_menu_amount)}</td></tr>
-                  <tr><td className="border border-gray-500 px-2 py-1">Extra Sponsored Meals</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(data.extra_meals_amount)}</td></tr>
-                  <tr><td className="border border-gray-500 px-2 py-1">A La Carte</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(data.ala_carte_amount)}</td></tr>
+                  {/* Only what was charged; the standard line stays if nothing was. */}
+                  {(data.base_menu_amount !== 0 || (!data.extra_meals_amount && !data.ala_carte_amount)) && <tr><td className="border border-gray-500 px-2 py-1">Standard Mess Meals ({data.man_days} man-days @ {formatCurrency(data.per_head_rate)})</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(data.base_menu_amount)}</td></tr>}
+                  {data.extra_meals_amount !== 0 && <tr><td className="border border-gray-500 px-2 py-1">Extra Sponsored Meals</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(data.extra_meals_amount)}</td></tr>}
+                  {data.ala_carte_amount !== 0 && <tr><td className="border border-gray-500 px-2 py-1">A La Carte</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(data.ala_carte_amount)}</td></tr>}
                   {data.discount_amount > 0 && (
                     <tr><td className="border border-gray-500 px-2 py-1">Less: Discount</td><td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">− {formatCurrency(data.discount_amount)}</td></tr>
                   )}

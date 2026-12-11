@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, inRange, isFiltered, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import { Download, FileDown, FolderOpen, Lock, Pencil, RotateCcw, Share2, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
@@ -39,6 +41,7 @@ export default function DataExport() {
   const [spec, setSpec] = useState<ExportSpec | null>(null);
   const [editing, setEditing] = useState<EditingTemplate | null>(null);
   const [templates, setTemplates] = useState<{ builtin: Template[]; saved: Template[] }>({ builtin: [], saved: [] });
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [historyScope, setHistoryScope] = useState<'mine' | 'all'>('mine');
   const [requests, setRequests] = useState<ExportRequestRow[]>([]);
@@ -183,6 +186,7 @@ export default function DataExport() {
         </TabsContent>
 
         <TabsContent value="recent" className="pt-3 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
           {catalog.can_approve && (
             <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Whose exports">
               {(['mine', 'all'] as const).map(s => (
@@ -193,6 +197,8 @@ export default function DataExport() {
               ))}
             </div>
           )}
+          <DateRangeFilter value={range} onChange={setRange} />
+          </div>
           <div className="rounded-md border">
             <Table>
               <TableHeader>
@@ -206,7 +212,7 @@ export default function DataExport() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {history.map(h => (
+                {history.filter(h => inRange(h.created_at, range)).map(h => (
                   <TableRow key={h.id}>
                     <TableCell className="whitespace-nowrap text-sm">{whenText(h.created_at)}</TableCell>
                     {historyScope === 'all' && <TableCell className="text-sm">{h.user}</TableCell>}
@@ -221,8 +227,8 @@ export default function DataExport() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {history.length === 0 && (
-                  <TableRow><TableCell colSpan={6} className="text-center py-10 text-muted-foreground">No exports yet.</TableCell></TableRow>
+                {history.filter(h => inRange(h.created_at, range)).length === 0 && (
+                  <TableRow><TableCell colSpan={6} className="text-center py-10 text-muted-foreground">{isFiltered(range) && history.length ? 'No exports in this time frame.' : 'No exports yet.'}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
@@ -230,12 +236,13 @@ export default function DataExport() {
         </TabsContent>
 
         <TabsContent value="requests" className="pt-3 space-y-3">
+          {requests.length > 0 && <DateRangeFilter label="Asked" value={range} onChange={setRange} />}
           {requests.length === 0 && (
             <p className="text-sm text-muted-foreground">
               No requests. When an export includes sensitive information, "Ask Manager to approve" sends it here; once approved you download it from this tab.
             </p>
           )}
-          {requests.map(r => (
+          {requests.filter(r => inRange(r.created_at, range)).map(r => (
             <div key={r.id} className="rounded-lg border p-4 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS[r.status].cls}`}>{STATUS[r.status].label}</span>

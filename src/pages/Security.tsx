@@ -7,6 +7,8 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
 
@@ -31,24 +33,25 @@ export default function Security() {
   const [logs, setLogs] = useState<SecurityLog[]>([]);
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
   const [form, setForm] = useState({ title: '', description: '', location: '', category: 'other', severity: 'low' });
 
   const fetchLogs = async () => {
-    try { const res = await api.get('/security/logs'); setLogs(res.data.items); } catch { toast.error('Failed to load security logs'); }
+    try { const res = await api.get(`/security/logs?page_size=100${rangeQuery(range)}`); setLogs(res.data.items); } catch { toast.error('Failed to load security logs'); }
   };
 
   const fetchIncidents = async () => {
-    try { const res = await api.get('/security/incidents'); setIncidents(res.data.items); } catch { toast.error('Failed to load incidents'); }
+    try { const res = await api.get(`/security/incidents?page_size=100${rangeQuery(range)}`); setIncidents(res.data.items); } catch { toast.error('Failed to load incidents'); }
   };
 
-  useEffect(() => { queueMicrotask(() => { fetchLogs(); fetchIncidents(); }); }, []);
+  useEffect(() => { queueMicrotask(() => { fetchLogs(); fetchIncidents(); }); }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Refresh if the global "+ Report Incident" top-bar shortcut is used
   // while this page is already mounted.
   useEffect(() => {
     window.addEventListener('incidents:changed', fetchIncidents);
     return () => window.removeEventListener('incidents:changed', fetchIncidents);
-  }, []);
+  }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCreate = async () => {
     try { await api.post('/security/incidents', form); toast.success('Incident reported'); setDialogOpen(false); fetchIncidents(); }
@@ -82,7 +85,10 @@ export default function Security() {
       </div>
 
       <Tabs defaultValue="logs">
-        <TabsList className="grid w-full grid-cols-2 max-w-xs"><TabsTrigger value="logs">Check-in/out Log</TabsTrigger><TabsTrigger value="incidents">Incidents</TabsTrigger></TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList className="grid w-full grid-cols-2 max-w-xs"><TabsTrigger value="logs">Check-in/out Log</TabsTrigger><TabsTrigger value="incidents">Incidents</TabsTrigger></TabsList>
+          <DateRangeFilter value={range} onChange={setRange} />
+        </div>
 
         <TabsContent value="logs">
           <Card>

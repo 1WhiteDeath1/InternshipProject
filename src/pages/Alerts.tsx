@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DateRangeFilter } from '@/components/DateRangeFilter';
+import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import {
   Bell, AlertTriangle, CheckCircle, ShieldAlert, RotateCw,
@@ -78,10 +80,11 @@ function AlertsTab() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [detailAlert, setDetailAlert] = useState<AlertRow | null>(null);
   const [moduleFilter, setModuleFilter] = useState('all');
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const fetchAlerts = async () => {
     try {
-      const res = await api.get('/alerts');
+      const res = await api.get(`/alerts?page_size=100${rangeQuery(range)}`);
       setAlerts(res.data.items);
     } catch { toast.error('Failed to load alerts'); }
   };
@@ -90,7 +93,7 @@ function AlertsTab() {
     try { const res = await api.get('/alerts/unread-count'); setUnreadCount(res.data.count); } catch { /* badge just stays at its last known value */ }
   };
 
-  useEffect(() => { queueMicrotask(() => { fetchAlerts(); fetchUnread(); }); }, []);
+  useEffect(() => { queueMicrotask(() => { fetchAlerts(); fetchUnread(); }); }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleAcknowledge = async (id: number) => {
     try { await api.post(`/alerts/${id}/acknowledge`); toast.success('Acknowledged'); fetchAlerts(); fetchUnread(); } catch { toast.error('Failed to acknowledge alert'); }
@@ -128,6 +131,7 @@ function AlertsTab() {
             <option value="all">All Types</option>
             {moduleOptions.map(m => <option key={m} value={m} className="capitalize">{m}</option>)}
           </select>
+          <DateRangeFilter value={range} onChange={setRange} />
           <Button variant="outline" onClick={runChecks}><RotateCw size={16} className="mr-1" /> Run Checks</Button>
         </div>
       </div>

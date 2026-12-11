@@ -43,9 +43,10 @@ interface PrintData { invoice: BillInvoice; booking: BillBooking | null; mess: M
 
 const BILL_LABELS: Record<string, string> = { room: 'ROOM BILL', mess: 'MESS / FOOD BILL', combined: 'BILL' };
 
-// Fixed Ser rows of the paper "DRAFT BILL" form - rendered on room/combined
-// bills in this order, with amounts filled from matching invoice items and a
-// dash where nothing was charged. Unmatched items are appended after.
+// Heads of the paper "DRAFT BILL" form - charged items on room/combined
+// bills are listed in this order first, then everything else. A printed or
+// viewed bill shows only what was actually charged: heads with nothing on
+// them are left out (a complimentary bill still lists its zero-priced items).
 const PAPER_BILL_HEADS = [
   'Extra Messing',
   'Sui Gas Charges on Messing',
@@ -57,15 +58,16 @@ const PAPER_BILL_HEADS = [
   'Dental Kit',
 ];
 
-function paperRows(items: BillItem[]) {
-  const remaining = [...items];
-  const takeMatch = (head: string) => {
+function orderCharged<T extends { description: string; total_price: number }>(items: T[], keepZero = false) {
+  const remaining = items.filter(it => keepZero || it.total_price !== 0);
+  const fixed: { head: string; item: T }[] = [];
+  for (const head of PAPER_BILL_HEADS) {
     const idx = remaining.findIndex(it => it.description.toLowerCase().startsWith(head.toLowerCase()));
-    return idx === -1 ? null : remaining.splice(idx, 1)[0];
-  };
-  const fixed = PAPER_BILL_HEADS.map(head => ({ head, item: takeMatch(head) }));
+    if (idx !== -1) fixed.push({ head, item: remaining.splice(idx, 1)[0] });
+  }
   return { fixed, extra: remaining };
 }
+const paperRows = (items: BillItem[], keepZero = false) => orderCharged(items, keepZero);
 
 const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve',
   'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
@@ -141,7 +143,8 @@ function DraftBill({ data }: { data: PrintData }) {
   // Room and combined bills reproduce the paper form's fixed Ser rows;
   // the mess/food bill lists its (dynamic) meal items directly.
   const usePaperForm = inv.bill_type !== 'mess';
-  const { fixed, extra } = usePaperForm ? paperRows(inv.items) : { fixed: [], extra: inv.items };
+  const keepZero = !!inv.is_complimentary;
+  const { fixed, extra } = usePaperForm ? paperRows(inv.items, keepZero) : { fixed: [], extra: inv.items.filter(it => keepZero || it.total_price !== 0) };
   return (
     <div className="bill-page border border-gray-400 rounded-sm p-4 text-[13px] text-foreground bg-white space-y-2.5">
       <div className="flex justify-between items-start">
@@ -185,8 +188,8 @@ function DraftBill({ data }: { data: PrintData }) {
           {fixed.map(({ head, item }, i) => (
             <tr key={head}>
               <td className="border border-gray-500 px-2 py-1">{i + 1}</td>
-              <td className="border border-gray-500 px-2 py-1">{item ? item.description : head}</td>
-              <td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{item ? formatCurrency(item.total_price) : '—'}</td>
+              <td className="border border-gray-500 px-2 py-1">{item.description}{item.quantity > 1 ? ` × ${item.quantity}` : ''}</td>
+              <td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(item.total_price)}</td>
             </tr>
           ))}
           {extra.map((it, i) => (
@@ -637,27 +640,16 @@ interface MasterInvoiceData {
   mess: MessIdentity; qr_svg: string; verify_hash: string;
 }
 
-/** Same fixed-Ser-head matching as paperRows(), but over the master
-    invoice's merged room+mess item list - the Combined bill's row set is
-    the union of the room bill's heads and the mess bill's heads, so a head
-    that's zero on both still gets its own "—" row instead of the whole
-    line silently disappearing from the final printed document. */
-function masterPaperRows(items: MasterInvoiceItem[]) {
-  const remaining = [...items];
-  const takeMatch = (head: string) => {
-    const idx = remaining.findIndex(it => it.description.toLowerCase().startsWith(head.toLowerCase()));
-    return idx === -1 ? null : remaining.splice(idx, 1)[0];
-  };
-  const fixed = PAPER_BILL_HEADS.map(head => ({ head, item: takeMatch(head) }));
-  return { fixed, extra: remaining };
-}
+/** Same ordering as paperRows(), over the master invoice's merged
+    room+mess item list - only what was charged on either bill. */
+const masterPaperRows = (items: MasterInvoiceItem[], keepZero = false) => orderCharged(items, keepZero);
 
 /** One combined document merging a stay's separately generated room + mess
     invoices into a single bill with a row-level, source-tagged item list
     and one grand total - the "final bill" a Clerk settles/prints, never
     two separate paper forms for the same stay. */
 function MergedBill({ data }: { data: MasterInvoiceData }) {
-  const { fixed, extra } = masterPaperRows(data.items);
+  const { fixed, extra } = masterPaperRows(data.items, !!data.is_complimentary);
   return (
     <div className="bill-page border border-gray-400 rounded-sm p-4 text-[13px] text-foreground bg-white space-y-2.5">
       <div className="flex justify-between items-start">
@@ -691,9 +683,9 @@ function MergedBill({ data }: { data: MasterInvoiceData }) {
           {fixed.map(({ head, item }, i) => (
             <tr key={head}>
               <td className="border border-gray-500 px-2 py-1">{i + 1}</td>
-              <td className="border border-gray-500 px-2 py-1">{item ? item.description : head}</td>
-              <td className="border border-gray-500 px-2 py-1 text-[11px] text-muted-foreground">{item ? item.source_label : '—'}</td>
-              <td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{item ? formatCurrency(item.total_price) : '—'}</td>
+              <td className="border border-gray-500 px-2 py-1">{item.description}{item.quantity > 1 ? ` × ${item.quantity}` : ''}</td>
+              <td className="border border-gray-500 px-2 py-1 text-[11px] text-muted-foreground">{item.source_label}</td>
+              <td className="border border-gray-500 px-2 py-1 text-right font-mono whitespace-nowrap">{formatCurrency(item.total_price)}</td>
             </tr>
           ))}
           {extra.map((it, i) => (
