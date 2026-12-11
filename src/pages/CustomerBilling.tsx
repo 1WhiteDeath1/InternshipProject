@@ -63,6 +63,8 @@ export default function CustomerBilling() {
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const canTemplates = hasPermission(user, 'billing', 'edit') || hasPermission(user, 'clerk_desk', 'edit');
+  // Manager's accounts_overview: the same list and statements, read-only.
+  const viewOnly = !hasPermission(user, 'billing', 'view') && !hasPermission(user, 'clerk_desk', 'view');
 
   return (
     <div className="space-y-5">
@@ -70,6 +72,7 @@ export default function CustomerBilling() {
         <div>
           <h1 className="text-2xl font-bold text-foreground">Customer Billing</h1>
           <p className="text-sm text-muted-foreground">Every guest and member — what they've been billed, paid, still owe, and hold as advance.</p>
+          {viewOnly && <p className="text-xs text-muted-foreground mt-1">View only — payments, advances and bill changes are recorded by the Clerk.</p>}
         </div>
         {canTemplates && <Button variant="outline" onClick={() => setTemplatesOpen(true)}><LayoutTemplate size={16} className="mr-1.5" /> Bill templates</Button>}
       </div>
@@ -149,8 +152,12 @@ function CustomerStatement({ customer, onClose, onChanged }: { customer: Custome
     api.get(`/accounts/customers/${customer.kind}/${customer.id}`).then(r => setName(displayName(r.data.customer.rank, r.data.customer.name))).catch(() => {});
   }, [customer.kind, customer.id]);
   return (
-    <Sheet open={!modalOpen} onOpenChange={o => { if (!o && !modalOpen) onClose(); }}>
-      <SheetContent className="w-full sm:max-w-2xl overflow-y-auto">
+    // The drawer steps aside (hidden, not closed) while one of the panel's
+    // dialogs is open. Closing it would unmount the panel - and with it the
+    // bill sheet / payment / receipt dialog that was just opened - leaving
+    // the page stuck with nothing on screen and no drawer that reopens.
+    <Sheet open onOpenChange={o => { if (!o && !modalOpen) onClose(); }}>
+      <SheetContent className={`w-full sm:max-w-2xl overflow-y-auto ${modalOpen ? 'invisible' : ''}`}>
         <SheetHeader><SheetTitle>{name || 'Customer'}</SheetTitle></SheetHeader>
         <div className="px-4 pb-6"><CustomerStatementPanel customer={customer} onChanged={onChanged} onModalChange={setModalOpen} /></div>
       </SheetContent>

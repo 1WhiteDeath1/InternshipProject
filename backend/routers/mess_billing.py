@@ -106,7 +106,33 @@ def recompute_mess_bill_total(db: Session, bill: MessBill) -> None:
 
 
 logger = get_logger("app")
-router = APIRouter(dependencies=[Depends(PermissionChecker("mess_billing", "view"))])
+# Read-only routes the Manager's accounts_overview:view may also use (a
+# member's monthly bills on their own page, and reprinting an old payment's
+# receipt from their account). Everything else on this router - and every
+# write - still needs mess_billing:view as the floor.
+# Matched on the route's own path template (not the URL), so an id in the
+# URL can never make some other route look like one of these.
+_ACCOUNTS_OVERVIEW_READS = ("/bills", "/payments/{payment_id}/receipt-data")
+
+
+def _is_accounts_overview_read(request: Request) -> bool:
+    if request.method != "GET":
+        return False
+    path = getattr(request.scope.get("route"), "path", "") or ""
+    # The route's template may or may not carry the /api/mess-billing mount
+    # prefix depending on the FastAPI version - accept both forms.
+    return any(path == p or path == "/api/mess-billing" + p for p in _ACCOUNTS_OVERVIEW_READS)
+
+
+def _mess_billing_gate(request: Request, user=Depends(get_current_user)):
+    if check_permission(user, "mess_billing", "view"):
+        return user
+    if _is_accounts_overview_read(request) and check_permission(user, "accounts_overview", "view"):
+        return user
+    raise HTTPException(status_code=403, detail="Permission denied")
+
+
+router = APIRouter(dependencies=[Depends(_mess_billing_gate)])
 
 
 @router.get("/bills")
@@ -852,7 +878,8 @@ async def mess_bill_payment_receipt_data(payment_id: int, db: Session = Depends(
     """Same physical receipt format as billing.py's guest-payment receipt
     (mess_identity, dotted-field layout) - see PaymentReceiptView, which
     accepts kind='mess_bill' to call this instead of the invoice one."""
-    if not (check_permission(current_user, "mess_billing", "view") or check_permission(current_user, "clerk_desk", "view")):
+    if not (check_permission(current_user, "mess_billing", "view") or check_permission(current_user, "clerk_desk", "view")
+            or check_permission(current_user, "accounts_overview", "view")):
         raise HTTPException(status_code=403, detail="Permission denied")
     payment = db.query(MessBillPayment).filter(MessBillPayment.id == payment_id).first()
     if not payment:

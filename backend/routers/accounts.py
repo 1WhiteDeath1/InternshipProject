@@ -54,7 +54,11 @@ _CUSTOMER_TYPE_LABELS = {c["value"]: c["label"] for c in CUSTOMER_TYPES}
 
 
 def _can_view(user) -> bool:
-    return check_permission(user, "billing", "view") or check_permission(user, "clerk_desk", "view")
+    """Read-only access to customer accounts. accounts_overview:view is the
+    Manager's oversight grant - it must only ever gate GET endpoints; every
+    write here checks billing/clerk_desk/mess_billing directly."""
+    return (check_permission(user, "billing", "view") or check_permission(user, "clerk_desk", "view")
+            or check_permission(user, "accounts_overview", "view"))
 
 
 def _require(ok: bool):

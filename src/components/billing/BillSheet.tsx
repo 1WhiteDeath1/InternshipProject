@@ -8,6 +8,8 @@ import { formatCurrency } from '@/lib/currency';
 import { PRINT_STYLE, PrintArea, DottedField } from '@/components/BillPrint';
 import { SettlementDialog, type CustomerRef } from './SettlementDialog';
 import { TemplateManager, type BillTemplate } from './TemplateManager';
+import { useAuth } from '@/contexts/useAuth';
+import { hasPermission } from '@/contexts/auth-context';
 
 /* The Bill Sheet - the bill as an editable spreadsheet laid out exactly like
    the mess's paper bill book (Details / Rs / Ps, Last Debit Balance first,
@@ -97,6 +99,15 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
   invoiceIds?: number[] | null; messBillId?: number | null; onClose: () => void; onChanged?: () => void;
 }) {
   const open = !!(invoiceIds && invoiceIds.length) || !!messBillId;
+  const { user } = useAuth();
+  // Who may change this bill - the same checks PUT /accounts/sheet and the
+  // make-bill endpoints apply. Anyone else (the Manager's read-only account
+  // view) gets the sheet exactly as it stands, with no edit controls.
+  const canEdit = messBillId
+    ? hasPermission(user, 'mess_billing', 'create') && hasPermission(user, 'mess_billing', 'edit')
+    : hasPermission(user, 'billing', 'create') && hasPermission(user, 'billing', 'edit');
+  const canPay = hasPermission(user, 'clerk_desk', 'create');
+  const canManageTemplates = hasPermission(user, 'billing', 'edit') || hasPermission(user, 'clerk_desk', 'edit');
   const [data, setData] = useState<SheetData | null>(null);
   const [templates, setTemplates] = useState<BillTemplate[]>([]);
   const [templateId, setTemplateId] = useState<number | null>(null);
@@ -120,7 +131,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
       setData(d);
       setTemplates(tpls);
       setTemplateId(tid);
-      const built = buildRows(d.lines, tpls.find(t => t.id === tid), !d.locked);
+      const built = buildRows(d.lines, tpls.find(t => t.id === tid), !d.locked && canEdit);
       setRows(built);
       setSerial(d.header.serial || '');
       setBaseline(JSON.stringify({ p: payloadOf(built.filter(r => !r.suggested)), s: d.header.serial || '' }));
@@ -137,7 +148,11 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
     || rows.some(r => r.suggested && rowAmount(r) > 0), [rows, serial, baseline]);
 
   if (!open) return null;
-  const locked = !!data?.locked;
+  // madeLocked: the bill has been made (printed); locked: nothing on the
+  // sheet can be changed by this user, either because it's made or because
+  // they only have read access.
+  const madeLocked = !!data?.locked;
+  const locked = madeLocked || !canEdit;
   const lineTotal = rows.reduce((s, r) => s + rowAmount(r), 0);
   const ldb = data?.last_debit_balance || 0;
   const totalDebit = ldb + lineTotal;
@@ -151,7 +166,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
   const switchTemplate = (id: number) => {
     setTemplateId(id);
     const current = rows.filter(r => r.key || rowAmount(r) > 0).map(r => ({ key: r.key, head: r.head, description: r.description, amount: rowAmount(r), editable: r.editable }));
-    setRows(buildRows(current, templates.find(t => t.id === id), !data?.locked));
+    setRows(buildRows(current, templates.find(t => t.id === id), !locked));
   };
 
   const addRow = () => {
@@ -210,7 +225,8 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
             <DialogTitle className="flex items-center gap-2 flex-wrap">
               Bill Sheet
               {data && <span className="text-sm font-normal text-muted-foreground">{data.bills.map(b => b.number).join(' + ')} · {data.customer_type_label}</span>}
-              {locked && <span className="text-amber-600 text-sm font-normal inline-flex items-center gap-1"><Lock size={13} /> Made — locked</span>}
+              {madeLocked && <span className="text-amber-600 text-sm font-normal inline-flex items-center gap-1"><Lock size={13} /> Made — locked</span>}
+              {!madeLocked && !canEdit && <span className="text-muted-foreground text-sm font-normal inline-flex items-center gap-1"><Lock size={13} /> View only — not made yet</span>}
             </DialogTitle>
           </DialogHeader>
           {!data && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -241,7 +257,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
                 <select className="h-8 rounded-md border border-input bg-background px-2 text-sm" value={templateId ?? ''} onChange={e => switchTemplate(Number(e.target.value))}>
                   {templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.is_default ? ` (default: ${t.customer_type_label})` : ''}</option>)}
                 </select>
-                <Button size="sm" variant="ghost" className="h-8" onClick={() => setManageOpen(true)}><Settings2 size={14} className="mr-1" /> Manage templates</Button>
+                {canManageTemplates && <Button size="sm" variant="ghost" className="h-8" onClick={() => setManageOpen(true)}><Settings2 size={14} className="mr-1" /> Manage templates</Button>}
                 {!locked && <span className="text-xs text-muted-foreground ml-auto">Type in any white cell · Enter / ↑ ↓ move between rows · amounts in Rs and Ps</span>}
               </div>
 
@@ -347,9 +363,9 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
                     <Button disabled={saving} onClick={makeAndPrint}><Printer size={15} className="mr-1" /> Make Bill &amp; Print</Button>
                   </>
                 )}
-                {locked && <Button variant="outline" onClick={() => setShowPrint(true)}><Printer size={15} className="mr-1" /> Print Bill</Button>}
-                {data.customer && (
-                  <Button variant={locked ? 'default' : 'outline'} disabled={!locked} title={locked ? '' : 'Make the bill first - payment is taken after it is printed'}
+                {madeLocked && <Button variant="outline" onClick={() => setShowPrint(true)}><Printer size={15} className="mr-1" /> Print Bill</Button>}
+                {data.customer && canPay && (
+                  <Button variant={madeLocked ? 'default' : 'outline'} disabled={!madeLocked} title={madeLocked ? '' : 'Make the bill first - payment is taken after it is printed'}
                     onClick={() => setSettleOpen(true)}>
                     <Wallet size={15} className="mr-1" /> Receive Payment
                   </Button>

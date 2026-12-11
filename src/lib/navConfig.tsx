@@ -58,7 +58,9 @@ export const navItems: NavItem[] = [
   { path: '/clerk-desk', label: 'Clerk Desk', icon: LayoutGrid, feature: 'clerk_desk', requiredPermission: { module: 'clerk_desk', action: 'view' }, group: 'Front Desk & Billing' },
   // One searchable Customer Billing History for guests AND members - replaces
   // the old separate Billing (guest invoices) and Mess Billing sidebar items.
-  { path: '/billing', label: 'Customer Billing', icon: Receipt, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
+  // Manager reaches the same page read-only through accounts_overview:view
+  // (no payment, advance, void, template or bill-edit controls).
+  { path: '/billing', label: 'Customer Billing', icon: Receipt, feature: null, requiredPermissionAny: [{ module: 'billing', action: 'view' }, { module: 'accounts_overview', action: 'view' }], group: 'Front Desk & Billing' },
   // Clerk owns mess_billing end-to-end now (generate, issue, collect) - this
   // standalone page is their entry point for generating the period's bills
   // and logging guest meal charges; Clerk Desk's Members tab is where they

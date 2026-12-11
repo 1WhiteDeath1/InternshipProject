@@ -35,18 +35,18 @@ const quickActionDefs: {
   key: string; label: string; icon: typeof Plus; match: (path: string) => boolean; variant?: 'default' | 'secondary';
   permission?: { module: string; action: string };
 }[] = [
-  { key: 'booking', label: 'New Booking', icon: Plus, match: p => p.startsWith('/bookings') },
-  { key: 'charge', label: 'Log Charge', icon: ReceiptIcon, match: p => p.startsWith('/billing'), variant: 'secondary' },
-  { key: 'scan', label: 'Scan Receipt', icon: Camera, match: p => p.startsWith('/stock') },
-  // Manager can view the Attendants directory (attendants:view, for the
-  // Activity History leaderboard) without roster CRUD - that stays Booking
-  // NCO's job, so this shortcut needs its own explicit permission check
-  // rather than just the path match every other quick action relies on.
+  // Every shortcut carries the permission its action needs, not just a path
+  // match: several pages are open to roles that can only VIEW them (Manager
+  // on Customer Billing and Members, Clerk on Members, Booking NCO on Mess
+  // Billing), and a shortcut they can see but not use just ends in a 403.
+  { key: 'booking', label: 'New Booking', icon: Plus, match: p => p.startsWith('/bookings'), permission: { module: 'bookings', action: 'create' } },
+  { key: 'charge', label: 'Log Charge', icon: ReceiptIcon, match: p => p.startsWith('/billing'), variant: 'secondary', permission: { module: 'billing', action: 'create' } },
+  { key: 'scan', label: 'Scan Receipt', icon: Camera, match: p => p.startsWith('/stock'), permission: { module: 'inventory', action: 'create' } },
   { key: 'attendant', label: 'Add Attendant', icon: UserCircle2, match: p => p.startsWith('/attendants'), permission: { module: 'attendants', action: 'create' } },
-  { key: 'member', label: 'Add Member', icon: IdCard, match: p => p.startsWith('/members') },
-  { key: 'incident', label: 'Report Incident', icon: ShieldAlert, match: p => p.startsWith('/security') },
-  { key: 'alacarte', label: 'Special Order', icon: OrderIcon, match: p => p.startsWith('/kitchen') },
-  { key: 'generate', label: 'Generate Bills', icon: RefreshCw, match: p => p.startsWith('/mess-billing') },
+  { key: 'member', label: 'Add Member', icon: IdCard, match: p => p.startsWith('/members'), permission: { module: 'members', action: 'create' } },
+  { key: 'incident', label: 'Report Incident', icon: ShieldAlert, match: p => p.startsWith('/security'), permission: { module: 'security', action: 'create' } },
+  { key: 'alacarte', label: 'Special Order', icon: OrderIcon, match: p => p.startsWith('/kitchen'), permission: { module: 'kitchen', action: 'create' } },
+  { key: 'generate', label: 'Generate Bills', icon: RefreshCw, match: p => p.startsWith('/mess-billing'), permission: { module: 'mess_billing', action: 'create' } },
 ];
 
 function QuickActionsDropdown({ actions, onSelect }: {

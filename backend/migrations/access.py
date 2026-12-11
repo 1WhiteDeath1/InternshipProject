@@ -59,6 +59,13 @@ _ROLE_PERMISSIONS = {
         # and counts - without inventory:view, which would surface Kitchen
         # NCO's operational Inventory & Procurement page.
         "stores_overview": "V",
+        # Same idea for money: read-only customer accounts (every member's and
+        # guest's bills, payments, receipts and advance credit - Customer
+        # Billing and each member's page) without billing/clerk_desk, which
+        # would surface the Clerk's operational pages. No write endpoint
+        # accepts this module. Not given to Deputy Manager: accounts carry
+        # phone numbers and addresses (PII), which Deputy deliberately lacks.
+        "accounts_overview": "V",
         # Policy: rate cards are a management decision; menu changes are
         # Kitchen NCO-proposed but Manager approves ("A" only, same narrow-
         # slice pattern as billing corrections above). Mess/Gas charge rates

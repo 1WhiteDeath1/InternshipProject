@@ -1596,8 +1596,10 @@ async def record_payment(invoice_id: int, data: PaymentCreate, request: Request,
 async def payment_receipt_data(payment_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     """Print data for the mess's cash-receipt format ('Received from ... the
     sum of Rupees ... on account of Mess Bill ... by Cash/Cheque'). Same gate
-    as /desk - guest name and amount, and payment_id is directly enumerable."""
-    if not (check_permission(current_user, "billing", "view") or check_permission(current_user, "clerk_desk", "view")):
+    as /desk - guest name and amount, and payment_id is directly enumerable.
+    Also the Manager's read-only accounts_overview (reprinting from an account)."""
+    if not (check_permission(current_user, "billing", "view") or check_permission(current_user, "clerk_desk", "view")
+            or check_permission(current_user, "accounts_overview", "view")):
         raise HTTPException(status_code=403, detail="Permission denied")
     payment = db.query(InvoicePayment).filter(InvoicePayment.id == payment_id).first()
     if not payment:
