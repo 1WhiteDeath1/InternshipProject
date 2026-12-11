@@ -6,7 +6,7 @@ helper so /export can reuse the exact same numbers it renders on screen,
 rather than recomputing them a second, divergent way."""
 import io
 from datetime import datetime, date, timedelta
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -17,9 +17,11 @@ from backend.models import (
     Invoice, InvoiceStatus, Booking, Room, InventoryItem, StockBatch, WasteLog,
     Vendor, AuditLog, Alert, AlertStatus, KitchenOrder,
     IncidentReport, MealAttendance, AttendanceStatus, MessBill, MessBillStatus,
-    Member, MemberStatus, InvoiceEditRequest, MenuItemEditRequest, EditRequestStatus,
+    Member, MemberStatus, InvoiceEditRequest, MenuItemEditRequest, EditRequestStatus, MenuItem,
 )
-from backend.auth import PermissionChecker
+from backend.auth import PermissionChecker, get_current_user, check_permission
+from backend.services.income import period_income, period_cost, outstanding_receivables, receivables_aging
+from backend.services.stock_value import stock_value_by_item, total_stock_value
 
 router = APIRouter()
 
@@ -27,26 +29,19 @@ router = APIRouter()
 # --- Shared helpers -------------------------------------------------------
 
 def _invoice_revenue(db: Session, start_dt: datetime, end_dt: datetime, bill_type: str | None = None):
-    q = db.query(func.sum(Invoice.total_amount)).filter(
-        Invoice.created_at >= start_dt, Invoice.created_at < end_dt,
-        Invoice.status.in_(["issued", "paid"]),
-    )
-    if bill_type:
-        q = q.filter(Invoice.bill_type == bill_type)
-    return float(q.scalar() or 0)
+    """Billed income for the period - guest bills (incl. part-paid) AND
+    members' monthly bills; see services/income.py for the one definition.
+    bill_type 'room'/'mess' picks that slice (member room/HRA charges count
+    as room, the rest of a member bill as mess)."""
+    inc = period_income(db, start_dt, end_dt)
+    return inc[bill_type] if bill_type in ("room", "mess", "other") else inc["total"]
 
 
 def _period_cost(db: Session, start_dt: datetime, end_dt: datetime):
-    """Real, trackable operating cost for the period: self-purchase stock
-    spend (raw materials, logged via Daily Stock Intake / Smart Intake)
-    plus logged waste. No payroll/utilities module exists to draw from."""
-    procurement = float(db.query(func.sum(StockBatch.quantity * StockBatch.unit_cost)).filter(
-        StockBatch.created_at >= start_dt, StockBatch.created_at < end_dt,
-    ).scalar() or 0)
-    waste = float(db.query(func.sum(WasteLog.cost)).filter(
-        WasteLog.created_at >= start_dt, WasteLog.created_at < end_dt,
-    ).scalar() or 0)
-    return procurement, waste
+    """(procurement, waste, expenses) for the period - stock bought, waste
+    logged, and the hotel expenses the Clerk logs. See services/income.py."""
+    c = period_cost(db, start_dt, end_dt)
+    return c["procurement"], c["waste"], c["expenses"]
 
 
 def _pct(curr: float, prev: float) -> float:
@@ -62,23 +57,22 @@ def _dashboard_kpis(db: Session) -> dict:
     month_start = today.replace(day=1)
 
     invoices = db.query(Invoice).filter(Invoice.created_at >= datetime.combine(today, datetime.min.time())).all()
-    today_revenue = sum(float(inv.total_amount) for inv in invoices if inv.status.value in ["issued", "paid"])
+    today_revenue = period_income(db, today, today + timedelta(days=1))["total"]
 
     total_rooms = db.query(Room).filter(Room.is_active == True).count()
     occupied = db.query(Room).filter(Room.status == "occupied").count()
     occupancy_rate = round(occupied / total_rooms * 100, 1) if total_rooms else 0
 
-    batches = db.query(StockBatch).filter(StockBatch.is_active == True).all()
-    stock_value = sum(float(b.unit_cost) * b.quantity for b in batches if b.unit_cost)
+    stock_value = total_stock_value(db)
 
     waste_items = db.query(WasteLog).filter(WasteLog.created_at >= datetime.combine(month_start, datetime.min.time())).all()
     waste_cost = sum(float(w.cost) for w in waste_items if w.cost)
 
     open_alerts = db.query(Alert).filter(Alert.status.in_(["new", "acknowledged"])).count()
 
-    live_invoices = db.query(Invoice).filter(Invoice.status.in_(["draft", "issued"])).all()
-    outstanding_balance = sum(max(float(inv.total_amount) - float(inv.amount_paid or 0), 0.0) for inv in live_invoices)
-    unsettled_invoice_count = sum(1 for inv in live_invoices if float(inv.total_amount) - float(inv.amount_paid or 0) > 0.01)
+    owed = outstanding_receivables(db)  # guests + members, part-paid included
+    outstanding_balance = owed["total"]
+    unsettled_invoice_count = owed["guest_count"] + owed["member_count"]
 
     today_guests = db.query(Booking).filter(
         Booking.check_in <= today, Booking.check_out >= today, Booking.status.in_(["checked_in"]),
@@ -109,7 +103,7 @@ def _dashboard_kpis(db: Session) -> dict:
 
     active_member_count = db.query(Member).filter(Member.status == MemberStatus.ACTIVE).count()
 
-    invoices_finalized_today = sum(1 for inv in invoices if inv.status.value in ["issued", "paid"])
+    invoices_finalized_today = sum(1 for inv in invoices if inv.status.value in ["issued", "partially_paid", "paid"])
     month_invoices = db.query(Invoice).filter(Invoice.created_at >= datetime.combine(month_start, datetime.min.time())).all()
     discounts_month = sum(float(inv.discount) for inv in month_invoices if inv.discount)
 
@@ -150,12 +144,7 @@ async def revenue_trend(days: int = Query(30, ge=7, le=365), db: Session = Depen
     for i in range(days - 1, -1, -1):
         d = today - timedelta(days=i)
         labels.append(d.strftime("%Y-%m-%d"))
-        day_invoices = db.query(Invoice).filter(
-            Invoice.created_at >= datetime.combine(d, datetime.min.time()),
-            Invoice.created_at < datetime.combine(d + timedelta(days=1), datetime.min.time()),
-            Invoice.status.in_(["issued", "paid"]),
-        ).all()
-        values.append(sum(float(inv.total_amount) for inv in day_invoices))
+        values.append(period_income(db, d, d + timedelta(days=1))["total"])
     return {"labels": labels, "values": values}
 
 
@@ -236,8 +225,8 @@ def _revenue_detail_data(db: Session, days: int) -> dict:
         start_dt = datetime.combine(bucket_start, datetime.min.time())
         end_dt = datetime.combine(bucket_end, datetime.min.time())
         rev = _invoice_revenue(db, start_dt, end_dt)
-        procurement, waste = _period_cost(db, start_dt, end_dt)
-        cost = procurement + waste
+        procurement, waste, expenses = _period_cost(db, start_dt, end_dt)
+        cost = procurement + waste + expenses
         labels.append(bucket_start.strftime("%Y-%m-%d"))
         revenue_values.append(round(rev, 2))
         cost_values.append(round(cost, 2))
@@ -249,8 +238,9 @@ def _revenue_detail_data(db: Session, days: int) -> dict:
     room_revenue_total = _invoice_revenue(db, full_start_dt, full_end_dt, bill_type="room")
     mess_revenue_total = _invoice_revenue(db, full_start_dt, full_end_dt, bill_type="mess")
     revenue_total = sum(revenue_values)
-    procurement_total, waste_total = _period_cost(db, full_start_dt, full_end_dt)
-    cost_total = procurement_total + waste_total
+    procurement_total, waste_total, expenses_total = _period_cost(db, full_start_dt, full_end_dt)
+    cost_total = procurement_total + waste_total + expenses_total
+    member_revenue_total = period_income(db, full_start_dt, full_end_dt)["members"]
     profit_total = revenue_total - cost_total
     other_revenue_total = round(revenue_total - room_revenue_total - mess_revenue_total, 2)
 
@@ -259,8 +249,8 @@ def _revenue_detail_data(db: Session, days: int) -> dict:
     prev_start_dt = datetime.combine(prev_start, datetime.min.time())
     prev_end_dt = datetime.combine(prev_end, datetime.min.time())
     prev_revenue = _invoice_revenue(db, prev_start_dt, prev_end_dt)
-    prev_procurement, prev_waste = _period_cost(db, prev_start_dt, prev_end_dt)
-    prev_cost = prev_procurement + prev_waste
+    prev_procurement, prev_waste, prev_expenses = _period_cost(db, prev_start_dt, prev_end_dt)
+    prev_cost = prev_procurement + prev_waste + prev_expenses
     prev_profit = prev_revenue - prev_cost
 
     return {
@@ -268,6 +258,9 @@ def _revenue_detail_data(db: Session, days: int) -> dict:
         "room_revenue_total": round(room_revenue_total, 2),
         "mess_revenue_total": round(mess_revenue_total, 2),
         "other_revenue_total": other_revenue_total,
+        "member_revenue_total": round(member_revenue_total, 2),
+        "procurement_total": round(procurement_total, 2), "waste_total": round(waste_total, 2),
+        "expenses_total": round(expenses_total, 2),
         "revenue_total": round(revenue_total, 2),
         "cost_total": round(cost_total, 2),
         "profit_total": round(profit_total, 2),
@@ -340,8 +333,9 @@ async def cost_revenue_flow(days: int = Query(30, ge=1, le=365), db: Session = D
     mess_revenue = _invoice_revenue(db, start_dt, end_dt, bill_type="mess")
     total_revenue = _invoice_revenue(db, start_dt, end_dt)
     other_revenue = round(total_revenue - room_revenue - mess_revenue, 2)
-    procurement_cost, waste_cost = _period_cost(db, start_dt, end_dt)
-    profit = total_revenue - procurement_cost - waste_cost
+    procurement_cost, waste_cost, expenses_cost = _period_cost(db, start_dt, end_dt)
+    profit = total_revenue - procurement_cost - waste_cost - expenses_cost
+    member_revenue = period_income(db, start_dt, end_dt)["members"]
 
     return {
         "room_revenue": round(room_revenue, 2),
@@ -349,9 +343,50 @@ async def cost_revenue_flow(days: int = Query(30, ge=1, le=365), db: Session = D
         "other_revenue": max(other_revenue, 0.0),
         "procurement_cost": round(procurement_cost, 2),
         "waste_cost": round(waste_cost, 2),
+        "expenses_cost": round(expenses_cost, 2),
+        "member_revenue": round(member_revenue, 2),
         "total_revenue": round(total_revenue, 2),
         "profit": round(profit, 2),
     }
+
+
+# --- Dashboard widget aggregates -----------------------------------------
+
+@router.get("/dues-aging")
+async def dues_aging(db: Session = Depends(get_db), current_user=Depends(PermissionChecker("reports", "view"))):
+    """Money still owed (guests and members), split into 0-30 / 31-60 /
+    61-90 / 90+ days, and the five accounts owing longest. Totals match the
+    outstanding figure on the Finance page (services/income.py)."""
+    return receivables_aging(db)
+
+
+@router.get("/top-dishes")
+async def top_dishes(days: int = Query(7, ge=1, le=90), limit: int = Query(8, ge=1, le=20),
+                     db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Most-ordered dishes over the last `days` days by portions ordered -
+    open to the Kitchen NCO (kitchen:view) as well as reports viewers.
+    Cancelled orders are left out. Special orders count under their own
+    dish name - they share a placeholder menu item, which would otherwise
+    top the list as one lump. Dated by the meal's own date where it has one."""
+    if not (check_permission(current_user, "reports", "view") or check_permission(current_user, "kitchen", "view")):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    start = date.today() - timedelta(days=days - 1)
+    rows = db.query(KitchenOrder.custom_name, MenuItem.name, KitchenOrder.quantity_ordered,
+                    KitchenOrder.meal_date, KitchenOrder.created_at).join(
+        MenuItem, MenuItem.id == KitchenOrder.menu_item_id,
+    ).filter(
+        KitchenOrder.status != "cancelled",
+        or_((KitchenOrder.meal_date >= start) & (KitchenOrder.meal_date <= date.today()),
+            (KitchenOrder.meal_date.is_(None)) & (KitchenOrder.created_at >= datetime.combine(start, datetime.min.time()))),
+    ).all()
+    totals: dict[str, dict] = {}
+    for custom, menu_name, qty, _meal_date, _created in rows:
+        name = (custom or menu_name or "Item").strip()
+        t = totals.setdefault(name.lower(), {"name": name, "portions": 0, "orders": 0, "special": bool(custom)})
+        t["portions"] += int(qty or 0)
+        t["orders"] += 1
+    ranked = sorted(totals.values(), key=lambda t: (-t["portions"], t["name"]))
+    return {"days": days, "dishes": ranked[:limit], "total_portions": sum(t["portions"] for t in totals.values())}
 
 
 # --- Waste / vendors -------------------------------------------------------
@@ -411,17 +446,7 @@ async def stock_overview(db: Session = Depends(get_db), current_user=Depends(Per
         .all()
     )
     qty_by_item = {r.item_id: r.total_qty for r in active_batches}
-    last_cost_by_item = {}
-    for iid in qty_by_item:
-        last_b = (
-            db.query(StockBatch.unit_cost)
-            .filter(StockBatch.item_id == iid, StockBatch.is_active == True, StockBatch.unit_cost > 0)
-            .order_by(StockBatch.created_at.desc())
-            .first()
-        )
-        if last_b:
-            last_cost_by_item[iid] = float(last_b.unit_cost)
-    inventory_value = sum(qty_by_item.get(iid, 0) * last_cost_by_item.get(iid, 0) for iid in qty_by_item)
+    inventory_value = total_stock_value(db)  # one definition app-wide
 
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     month_procurement = (
@@ -463,6 +488,152 @@ async def stock_overview(db: Session = Depends(get_db), current_user=Depends(Per
     }
 
 
+def _stores_viewer(current_user=Depends(get_current_user)):
+    """reports:view (the dashboard card) or stores_overview:view (the
+    read-only Stores page) - neither grants the operational inventory module."""
+    if not (check_permission(current_user, "reports", "view") or check_permission(current_user, "stores_overview", "view")):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    return current_user
+
+
+@router.get("/stock-prices")
+async def stock_prices(days: int = Query(180, ge=30, le=730), db: Session = Depends(get_db), current_user=Depends(_stores_viewer)):
+    """Purchase-price history per stock item over the window - every intake
+    batch's unit cost, date, supplier and quantity - for the price
+    fluctuation chart, plus per-item min / max / average / latest and the
+    latest price's change against the window average and the first price."""
+    since = datetime.utcnow() - timedelta(days=days)
+    from backend.models import Vendor
+    vendors = {v.id: v.name for v in db.query(Vendor).all()}
+    items = {i.id: i for i in db.query(InventoryItem).all()}
+    rows = db.query(StockBatch).filter(StockBatch.created_at >= since, StockBatch.unit_cost > 0).order_by(StockBatch.created_at).all()
+    series: dict[int, list] = {}
+    for b in rows:
+        series.setdefault(b.item_id, []).append({
+            "date": b.created_at, "unit_cost": float(b.unit_cost), "quantity": b.quantity,
+            "vendor": vendors.get(b.vendor_id) if b.vendor_id else None,
+        })
+    out = []
+    for iid, pts in series.items():
+        it = items.get(iid)
+        costs = [p["unit_cost"] for p in pts]
+        avg = sum(costs) / len(costs)
+        latest, first = costs[-1], costs[0]
+        out.append({
+            "item_id": iid, "name": it.name if it else f"Item {iid}", "unit": it.unit if it else "",
+            "points": pts, "purchases": len(pts),
+            "min": round(min(costs), 2), "max": round(max(costs), 2), "avg": round(avg, 2), "latest": round(latest, 2),
+            "vs_avg_pct": round((latest - avg) / avg * 100, 1) if avg else None,
+            "vs_first_pct": round((latest - first) / first * 100, 1) if first else None,
+            "swing_pct": round((max(costs) - min(costs)) / min(costs) * 100, 1) if min(costs) else None,
+        })
+    # Most volatile first - that's what a manager wants to look at.
+    out.sort(key=lambda r: (-(r["swing_pct"] or 0), -r["purchases"], r["name"]))
+    return {"days": days, "items": out}
+
+
+@router.get("/stock-detail")
+async def stock_detail(db: Session = Depends(get_db), current_user=Depends(_stores_viewer)):
+    """The Manager's full, read-only picture of stores - everything the
+    Kitchen NCO's Inventory page knows, summarised for oversight, without
+    granting inventory:view (see access.py): every item's level/value/status
+    and price movement, what was bought (and from whom, at what price change),
+    stock about to expire, waste, and physical-count variances."""
+    from backend.models import InventoryCategory, Vendor, CycleCount
+    now = datetime.utcnow()
+    today = date.today()
+    d30 = now - timedelta(days=30)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    soon = today + timedelta(days=7)
+
+    cats = {c.id: c.name for c in db.query(InventoryCategory).all()}
+    vendors = {v.id: v.name for v in db.query(Vendor).all()}
+    batches = db.query(StockBatch).order_by(StockBatch.created_at.desc()).all()
+    by_item: dict[int, list] = {}
+    for b in batches:
+        by_item.setdefault(b.item_id, []).append(b)
+
+    items_out, expiring = [], []
+    value_by_item = stock_value_by_item(db)
+    for it in db.query(InventoryItem).filter(InventoryItem.is_active == True).order_by(InventoryItem.name).all():  # noqa: E712
+        bs = by_item.get(it.id, [])
+        live = [b for b in bs if b.is_active and (b.quantity or 0) > 0]
+        on_hand = round(sum(b.quantity for b in live), 3)
+        priced = [b for b in bs if b.is_active and float(b.unit_cost or 0) > 0]
+        last_cost = float(priced[0].unit_cost) if priced else 0.0
+        prev_cost = next((float(b.unit_cost) for b in priced[1:] if float(b.unit_cost) != last_cost), None)
+        change = round((last_cost - prev_cost) / prev_cost * 100, 1) if prev_cost else None
+        received_30d = round(sum(b.quantity for b in bs if b.created_at and b.created_at >= d30), 3)
+        exp_soon = [b for b in live if b.expiry_date and b.expiry_date <= soon]
+        for b in exp_soon:
+            expiring.append({"item": it.name, "unit": it.unit, "quantity": b.quantity, "expiry_date": b.expiry_date,
+                             "expired": b.expiry_date < today, "value": round(b.quantity * float(b.unit_cost or 0), 2),
+                             "batch": b.batch_number})
+        reorder = float(it.reorder_level or 0)
+        status = "out" if on_hand <= 0 else ("low" if reorder > 0 and on_hand <= reorder else "ok")
+        items_out.append({
+            "id": it.id, "name": it.name, "sku": it.sku, "category": cats.get(it.category_id, "Uncategorised"), "unit": it.unit,
+            "on_hand": on_hand, "reorder_level": reorder, "status": status,
+            "value": round(value_by_item.get(it.id, 0.0), 2), "last_cost": last_cost, "prev_cost": prev_cost, "price_change_pct": change,
+            "last_received": bs[0].created_at if bs else None,
+            "last_vendor": vendors.get(bs[0].vendor_id) if bs and bs[0].vendor_id else None,
+            "received_30d": received_30d, "expiring_qty": round(sum(b.quantity for b in exp_soon), 3),
+        })
+
+    item_names = {i["id"]: (i["name"], i["unit"]) for i in items_out}
+    intakes = []
+    for b in [b for b in batches if b.created_at and b.created_at >= d30][:40]:
+        prior = next((float(x.unit_cost) for x in by_item.get(b.item_id, []) if x.created_at and x.created_at < b.created_at and float(x.unit_cost or 0) > 0), None)
+        cost = float(b.unit_cost or 0)
+        name, unit = item_names.get(b.item_id, (b.item.name if b.item else "item", b.item.unit if b.item else ""))
+        intakes.append({"date": b.created_at, "item": name, "unit": unit, "quantity": b.quantity, "unit_cost": cost,
+                        "total": round(b.quantity * cost, 2), "vendor": vendors.get(b.vendor_id) if b.vendor_id else None,
+                        "prev_cost": prior, "change_pct": round((cost - prior) / prior * 100, 1) if prior else None})
+    vendor_spend: dict[str, float] = {}
+    for b in batches:
+        if b.created_at and b.created_at >= d30:
+            k = vendors.get(b.vendor_id) if b.vendor_id else "No vendor recorded"
+            vendor_spend[k] = vendor_spend.get(k, 0.0) + b.quantity * float(b.unit_cost or 0)
+
+    month_spend = sum(b.quantity * float(b.unit_cost or 0) for b in batches if b.created_at and b.created_at >= month_start and b.is_active)
+    waste_rows = db.query(WasteLog).filter(WasteLog.created_at >= month_start).order_by(WasteLog.created_at.desc()).all()
+    waste_total = sum(float(w.cost or 0) for w in waste_rows)
+    waste_by_cat: dict[str, float] = {}
+    for w in waste_rows:
+        k = w.category.value if w.category else "other"
+        waste_by_cat[k] = waste_by_cat.get(k, 0.0) + float(w.cost or 0)
+    counts = db.query(CycleCount).order_by(CycleCount.created_at.desc()).limit(15).all()
+
+    return {
+        "kpis": {
+            "inventory_value": round(sum(value_by_item.values()), 2),  # exact total, not a sum of rounded rows
+            "month_spend": round(month_spend, 2),
+            "spend_30d": round(sum(vendor_spend.values()), 2),
+            "items_total": len(items_out),
+            "low_count": sum(1 for i in items_out if i["status"] == "low"),
+            "out_count": sum(1 for i in items_out if i["status"] == "out"),
+            "expiring_count": len(expiring),
+            "price_rises": sum(1 for i in items_out if (i["price_change_pct"] or 0) >= 10),
+            "waste_month": round(waste_total, 2),
+            "waste_pct_of_spend": round(waste_total / month_spend * 100, 1) if month_spend else None,
+            "count_variances": sum(1 for c in counts if abs(c.variance or 0) > 0),
+        },
+        "items": items_out,
+        "expiring": sorted(expiring, key=lambda e: e["expiry_date"]),
+        "intakes": intakes,
+        "vendor_spend_30d": [{"vendor": k, "total": round(v, 2)} for k, v in sorted(vendor_spend.items(), key=lambda kv: -kv[1])],
+        "waste": {
+            "by_category": [{"category": k, "total": round(v, 2)} for k, v in sorted(waste_by_cat.items(), key=lambda kv: -kv[1])],
+            "recent": [{"date": w.created_at, "item": item_names.get(w.item_id, ("item", ""))[0], "quantity": w.quantity,
+                        "unit": item_names.get(w.item_id, ("", ""))[1], "category": w.category.value if w.category else "other",
+                        "cost": float(w.cost or 0), "note": w.note} for w in waste_rows[:12]],
+        },
+        "counts": [{"date": c.created_at, "item": item_names.get(c.item_id, ("item", ""))[0], "unit": item_names.get(c.item_id, ("", ""))[1],
+                    "expected": c.expected_quantity, "actual": c.actual_quantity, "variance": c.variance,
+                    "variance_pct": c.variance_percentage, "status": c.status} for c in counts],
+    }
+
+
 # --- Exceptions: things that need a Manager's attention, in one place -----
 
 def _exceptions_data(db: Session, days: int) -> dict:
@@ -491,7 +662,7 @@ def _exceptions_data(db: Session, days: int) -> dict:
     ).count()
 
     overdue_invoices = [
-        inv for inv in db.query(Invoice).filter(Invoice.status == InvoiceStatus.ISSUED, Invoice.due_date < today).all()
+        inv for inv in db.query(Invoice).filter(Invoice.status.in_([InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID]), Invoice.due_date < today).all()
         if float(inv.total_amount) - float(inv.amount_paid or 0) > 0.01
     ]
 

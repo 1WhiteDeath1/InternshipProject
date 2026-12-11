@@ -6,8 +6,8 @@ Consumer identities and what counts as "unbilled" differ by type:
 - A checked-in room guest (booking_id): routine MealAttendance (scaled by the
   meal multiplier) + a la carte KitchenOrder (never scaled), both gated on
   invoiced_at being null - the same rows Instant Checkout stamps as billed.
-- A standalone walk-in guest (guest_id): routine MealAttendance only -
-  KitchenOrder has no guest_id column, a walk-in can't order a la carte.
+- A standalone walk-in guest (guest_id): routine MealAttendance + special
+  (a la carte) KitchenOrders placed for them on the order desk.
 - A permanent member (member_id): a la carte KitchenOrder only. Routine
   dining is priced man-days x per-head-rate by mess_billing.generate_bills,
   not per-dish, and MealAttendance.invoiced_at is never set for member rows -
@@ -16,8 +16,46 @@ Consumer identities and what counts as "unbilled" differ by type:
 from calendar import monthrange
 from datetime import date
 from sqlalchemy.orm import Session
-from backend.models import MealAttendance, KitchenOrder, MenuItem, Booking, ClientCategory
+from backend.models import MealAttendance, KitchenOrder, MenuItem, Booking, ClientCategory, GasChargeRate
 from backend.services.mess_billing_calc import get_setting_float
+
+
+# --- Mess charge policy -------------------------------------------------
+# Sui Gas Charges on Messing: a percentage (default 10) of the price of
+# COOKED food only - a dish whose menu item / special order is marked not
+# cooked carries no gas. The Kitchen NCO can still override the gas amount
+# for one routine batch (KitchenOrder.gas_amount via PUT /dish-pricing).
+# Miscellaneous: a percentage (default 5) of ALL food, cooked or not.
+
+def gas_percentage(db: Session) -> float:
+    row = db.query(GasChargeRate).first()
+    return float(row.percentage) if row else 10.0
+
+
+def misc_percentage(db: Session) -> float:
+    return get_setting_float(db, "mess_misc_charge_percentage", 5.0)
+
+
+def misc_charge(db: Session, food_total: float) -> float:
+    return round(float(food_total) * misc_percentage(db) / 100, 2)
+
+
+def order_unit_price(o: KitchenOrder) -> float:
+    """Price per portion for a special/a la carte order: the price frozen
+    when it was taken, else (older orders) the menu item's current price."""
+    if o.unit_price is not None:
+        return float(o.unit_price)
+    return float(o.menu_item.price) if o.menu_item else 0.0
+
+
+def order_is_cooked(o: KitchenOrder) -> bool:
+    if o.is_cooked is not None:
+        return bool(o.is_cooked)
+    return bool(o.menu_item.is_cooked) if o.menu_item and o.menu_item.is_cooked is not None else True
+
+
+def _item_is_cooked(item: MenuItem | None) -> bool:
+    return True if item is None or item.is_cooked is None else bool(item.is_cooked)
 
 
 def meal_multiplier_for_booking(db: Session, booking: Booking) -> float:
@@ -104,25 +142,29 @@ def compute_unbilled_mess_total(
                 label = f"No-Show Charge ({a.date.strftime('%d %b')})" if a.status == "no_show" else f"{a.meal_type.value.title()} ({a.date.strftime('%d %b')})"
                 unpriced.append(label)
 
-    ala_carte_orders = []
-    if booking_id is not None or member_id is not None:
-        query = db.query(KitchenOrder).filter(
-            KitchenOrder.is_ala_carte == True, KitchenOrder.status == "served", KitchenOrder.invoiced_at.is_(None),
-        )
-        query = query.filter(KitchenOrder.booking_id == booking_id) if booking_id is not None else query.filter(KitchenOrder.member_id == member_id)
-        ala_carte_orders = query.all()
-        for o in ala_carte_orders:
-            price = _resolve_menu_price(db, o.menu_item_id)
-            if price > 0:
-                total += price * o.quantity_ordered
-            else:
-                unpriced.append(f"A la carte - {o.menu_item.name if o.menu_item else 'item'}")
+    query = db.query(KitchenOrder).filter(
+        KitchenOrder.is_ala_carte == True, KitchenOrder.status == "served", KitchenOrder.invoiced_at.is_(None),
+    )
+    if booking_id is not None:
+        query = query.filter(KitchenOrder.booking_id == booking_id)
+    elif member_id is not None:
+        query = query.filter(KitchenOrder.member_id == member_id)
+    else:
+        query = query.filter(KitchenOrder.guest_id == guest_id)
+    ala_carte_orders = query.all()
+    for o in ala_carte_orders:
+        price = order_unit_price(o)
+        if price > 0:
+            total += price * o.quantity_ordered
+        else:
+            unpriced.append(f"Special order - {o.dish_name}")
 
     return total, unpriced, attendance_rows, ala_carte_orders
 
 
 def compute_unbilled_gas_total(
     db: Session, attendance_rows: list, *, meal_multiplier: float = 1.0, fallback_percentage: float = 0.0,
+    ala_carte_orders: list = (),
 ) -> float:
     """Sui Gas Charges on Messing for one consumer's still-unbilled routine
     meals - reuses the attendance_rows compute_unbilled_mess_total already
@@ -141,13 +183,17 @@ def compute_unbilled_gas_total(
         order = _dish_pricing_order(db, r.date, r.meal_type.value, r.menu_item_id)
         if order is not None and order.gas_amount is not None:
             total += float(order.gas_amount)
-        else:
+        elif _item_is_cooked(r.menu_item):
             price = _effective_dish_price(db, r.date, r.meal_type.value, r.menu_item_id)
             total += price * meal_multiplier * fallback_percentage / 100
-    return total
+    # Special orders: gas on the cooked ones only.
+    for o in ala_carte_orders:
+        if order_is_cooked(o):
+            total += order_unit_price(o) * o.quantity_ordered * fallback_percentage / 100
+    return round(total, 2)
 
 
-def get_member_gas_total(db: Session, member_id: int, month: int, year: int, *, fallback_percentage: float = 0.0) -> float:
+def get_member_gas_total(db: Session, member_id: int, month: int, year: int, *, fallback_percentage: float = 0.0, ala_carte_orders: list = ()) -> float:
     """A member's routine-dining gas total for one billing period - mirrors
     get_man_days's shape (backend/services/mess_billing_calc.py) but for gas.
     Members have no per-row 'unbilled' concept (their routine dining is
@@ -166,10 +212,13 @@ def get_member_gas_total(db: Session, member_id: int, month: int, year: int, *, 
         order = _dish_pricing_order(db, r.date, r.meal_type.value, r.menu_item_id)
         if order is not None and order.gas_amount is not None:
             total += float(order.gas_amount)
-        else:
+        elif _item_is_cooked(r.menu_item):
             price = _effective_dish_price(db, r.date, r.meal_type.value, r.menu_item_id)
             total += price * fallback_percentage / 100
-    return total
+    for o in ala_carte_orders:
+        if order_is_cooked(o):
+            total += order_unit_price(o) * o.quantity_ordered * fallback_percentage / 100
+    return round(total, 2)
 
 
 def get_order_history(
@@ -200,20 +249,21 @@ def get_order_history(
             "gas_amount": float(dish_order.gas_amount) if dish_order and dish_order.gas_amount is not None else None,
         })
 
-    # KitchenOrder carries no guest_id - a walk-in can't have a la carte history.
-    if member_id is not None or booking_id is not None:
-        order_query = db.query(KitchenOrder).filter(KitchenOrder.is_ala_carte == True)
-        order_query = order_query.filter(KitchenOrder.member_id == member_id) if member_id is not None else order_query.filter(KitchenOrder.booking_id == booking_id)
-        for o in order_query.all():
-            # price_override/gas_amount don't apply to a la carte orders (see
-            # KitchenOrder's model docstrings) - always the plain menu price,
-            # no gas line.
-            rows.append({
-                "date": o.meal_date or o.created_at.date(), "meal_type": "a_la_carte", "menu_item_id": o.menu_item_id,
-                "item_name": o.menu_item.name if o.menu_item else "item",
-                "price": _resolve_menu_price(db, o.menu_item_id) * o.quantity_ordered, "status": o.status,
-                "price_is_override": False, "gas_amount": None,
-            })
+    order_query = db.query(KitchenOrder).filter(KitchenOrder.is_ala_carte == True)
+    if member_id is not None:
+        order_query = order_query.filter(KitchenOrder.member_id == member_id)
+    elif booking_id is not None:
+        order_query = order_query.filter(KitchenOrder.booking_id == booking_id)
+    else:
+        order_query = order_query.filter(KitchenOrder.guest_id == guest_id)
+    gas_pct = gas_percentage(db)
+    for o in order_query.all():
+        amount = order_unit_price(o) * o.quantity_ordered
+        rows.append({
+            "date": o.meal_date or o.created_at.date(), "meal_type": "a_la_carte", "menu_item_id": o.menu_item_id,
+            "item_name": o.dish_name, "price": amount, "status": o.status,
+            "price_is_override": False, "gas_amount": round(amount * gas_pct / 100, 2) if order_is_cooked(o) else 0.0,
+        })
 
     rows.sort(key=lambda r: r["date"], reverse=True)
     return rows

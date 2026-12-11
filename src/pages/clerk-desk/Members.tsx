@@ -15,6 +15,8 @@ import {
 import { formatCurrency } from '@/lib/currency';
 import { RoomLeaseDispatchView, DietInvoiceView } from '@/components/MessBillPrint';
 import { PaymentReceiptView } from '@/components/BillPrint';
+import { BillSheet } from '@/components/billing/BillSheet';
+import { Link } from 'react-router-dom';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { useClerkDesk, type MemberBill } from './context';
 
@@ -85,9 +87,10 @@ export default function Members() {
   const [paymentBill, setPaymentBill] = useState<MemberBill | null>(null);
   const [paymentAmount, setPaymentAmount] = useState(0);
   const [receiptPaymentId, setReceiptPaymentId] = useState<number | null>(null);
+  const [sheetBillId, setSheetBillId] = useState<number | null>(null);
+  const [generating, setGenerating] = useState(false);
 
   const canApprove = hasPermission(user, 'mess_billing', 'approve');
-  const canEdit = hasPermission(user, 'mess_billing', 'edit');
 
   const fetchBills = async () => {
     try {
@@ -149,6 +152,16 @@ export default function Members() {
       await afterAction();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to record payment')); }
     finally { setBusyId(null); }
+  };
+
+  const handleGenerate = async () => {
+    setGenerating(true);
+    try {
+      const res = await api.post(`/mess-billing/generate?month=${month}&year=${year}`);
+      toast.success(`${res.data.generated.length} bill${res.data.generated.length === 1 ? '' : 's'} generated for ${MONTHS[month]} ${year}`);
+      await afterAction();
+    } catch (err) { toast.error(getErrorMessage(err, 'Failed to generate bills')); }
+    finally { setGenerating(false); }
   };
 
   const handleIssueAll = async () => {
@@ -216,11 +229,9 @@ export default function Members() {
                 <CheckCircle2 size={14} className="mr-1" /> Issue Bill
               </Button>
             )}
-            {(bill.status === 'issued' || bill.status === 'partially_paid') && canEdit && (
-              <Button size="sm" disabled={busy} onClick={() => { setPaymentBill(bill); setPaymentAmount(0); }}>
-                <DollarSign size={14} className="mr-1" /> Record Payment
-              </Button>
-            )}
+            <Button size="sm" disabled={busy} onClick={() => setSheetBillId(bill.id)}>
+              <DollarSign size={14} className="mr-1" /> {bill.status === 'paid' ? 'Open Bill' : 'Open Bill / Receive Payment'}
+            </Button>
             {bill.status !== 'paid' && canApprove && (
               <Button size="sm" variant="outline" disabled={busy}
                 onClick={() => { setDiscountBill(bill); setDiscountRate(bill.applied_discount_rate); setDiscountReason(''); }}>
@@ -261,6 +272,12 @@ export default function Members() {
       </div>
 
       <div className="flex flex-wrap gap-2">
+        {hasPermission(user, 'mess_billing', 'create') && (
+          <Button onClick={handleGenerate} disabled={generating}>
+            <CheckCircle2 size={16} className="mr-1" /> {generating ? 'Generating…' : `Generate ${MONTHS[month]} bills`}
+          </Button>
+        )}
+        <Button variant="ghost" asChild><Link to="/mess-billing">Sponsored guest meals</Link></Button>
         {canApprove && (
           <Button variant="outline" onClick={handleIssueAll} disabled={draftBills.length === 0 || issuingAll}>
             <CheckCircle2 size={16} className="mr-1" /> Issue All Newly-Generated ({draftBills.length})
@@ -275,7 +292,7 @@ export default function Members() {
 
       {!loading && bills.length === 0 && (
         <Card><CardContent className="p-6 text-center text-sm text-muted-foreground">
-          No bills generated yet for {MONTHS[month]} {year}. The front desk generates each period's bills on the Mess Billing page — once that's done, they'll show up here to issue and collect.
+          No bills generated yet for {MONTHS[month]} {year}. Click “Generate” above to create this month's bills, then open each one to review, print and take payment.
         </CardContent></Card>
       )}
 
@@ -377,6 +394,7 @@ export default function Members() {
           )}
         </DialogContent>
       </Dialog>
+      <BillSheet messBillId={sheetBillId} onClose={() => { setSheetBillId(null); afterAction(); }} onChanged={afterAction} />
       <PaymentReceiptView paymentId={receiptPaymentId} kind="mess_bill" onClose={() => setReceiptPaymentId(null)} />
 
       {dispatchOpen && <RoomLeaseDispatchView month={month} year={year} onClose={() => setDispatchOpen(false)} />}

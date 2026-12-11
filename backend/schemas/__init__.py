@@ -26,6 +26,7 @@ from backend.schemas.inventory import (
 from backend.schemas.kitchen import (
     MenuItemOut, MenuItemProposal, MenuItemEditRequestOut, EditRequestReject,
     KitchenOrderCreate, KitchenOrderOut, KitchenOrderPrepareRequest, DishPricingSet,
+    WalkInCreate, KitchenHandoffCreate, MenuCookedUpdate, MiscRateUpdate,
     MealBoardPerson, CopyLastMealRequest,
     GasChargeRateOut, GasChargeRateUpdate, GasChargeRateHistoryOut, MessChargeOverviewRow, OrderHistoryRow,
 )
@@ -77,11 +78,16 @@ from backend.schemas.mess_billing import (
     MasterBillRow, MasterBillOut,
 )
 from backend.schemas.events import (
-    EventMenuItemCreate, EventCreate, EventUpdate, EventStatusUpdate, EventPostponeRequest, EventActualCostUpdate,
+    EventMenuItemCreate, EventMenuItemUpdate, EventSetMenuIn, EventApplySetMenu, EventServedUpdate, EventCreate, EventUpdate, EventStatusUpdate, EventPostponeRequest, EventActualCostUpdate,
 )
 from backend.schemas.directives import DirectiveCreate, DirectiveOut
+from backend.schemas.accounts import BillRef, SettlementPart, SettlementCreate, SheetLine, SheetSave, TemplateRow, BillTemplateSave
+from backend.schemas.dashboards import Layout as DashboardLayoutSchema, LayoutSave, TemplateCreate, TemplateUpdate, TemplateShare, RoleDefaultSet
 
 __all__ = [
+    "WalkInCreate", "KitchenHandoffCreate", "MenuCookedUpdate", "MiscRateUpdate",
+    "BillRef", "SettlementPart", "SettlementCreate", "SheetLine", "SheetSave", "TemplateRow", "BillTemplateSave",
+    "DashboardLayoutSchema", "LayoutSave", "TemplateCreate", "TemplateUpdate", "TemplateShare", "RoleDefaultSet",
     "Token", "LoginRequest", "PasswordChange",
     "DashboardStats", "TrendData", "PaginatedResponse", "ExportRequest", "ImportPreview", "ImportResult",
     "BrandingConfig",
@@ -128,6 +134,6 @@ __all__ = [
     "MessBillChargeCreate", "MessBillChargeOut", "MessBillChargeCorrection", "MessBillFieldCorrection",
     "MessBillPaymentCreate", "MessBillPaymentOut",
     "MasterBillRow", "MasterBillOut",
-    "EventMenuItemCreate", "EventCreate", "EventUpdate", "EventStatusUpdate", "EventPostponeRequest", "EventActualCostUpdate",
+    "EventMenuItemCreate", "EventMenuItemUpdate", "EventSetMenuIn", "EventApplySetMenu", "EventServedUpdate", "EventCreate", "EventUpdate", "EventStatusUpdate", "EventPostponeRequest", "EventActualCostUpdate",
     "DirectiveCreate", "DirectiveOut",
 ]

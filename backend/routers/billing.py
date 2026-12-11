@@ -27,11 +27,16 @@ from backend.alerts import create_alert
 from backend.logging_config import get_logger
 from backend.services.mess_billing_calc import get_setting_float, get_setting_str
 from backend.services.room_pricing import reprice_for_departure
+from backend.services.stock_value import stock_value_by_item, total_stock_value
 from backend.services.mess_charge_calc import (
     compute_unbilled_mess_total, compute_unbilled_gas_total, meal_multiplier_for_booking as _meal_multiplier,
+    gas_percentage as _calc_gas_percentage, misc_charge,
     walkin_meal_multiplier as _walkin_meal_multiplier,
 )
 from backend.services.master_bill import assemble_rows, MASTER_BILL_PRESET_HEADS
+from backend.services.ledger import ag_branch_fee, ag_branch_pct, PAYMENT_METHOD_CREDIT
+from backend.services.income import period_income
+from backend.models import MessBill, MessBillPayment, CustomerCredit, Member, KitchenBillHandoff
 
 logger = get_logger("app")
 router = APIRouter()
@@ -76,11 +81,14 @@ def _prior_outstanding_for_guest(db: Session, guest_identity_id: int, *, exclude
 
 
 def _invoice_net_owed(inv: Invoice) -> float:
-    """What the guest actually owes on this bill, including any carried-
-    forward balance - the same figure the Master Bill's Net Debits row
-    represents (see master_bill.assemble_rows), used to decide
-    draft->issued->partially_paid->paid transitions."""
-    return float(inv.total_amount or 0) + float(inv.last_debit_balance or 0)
+    """What is owed on THIS bill alone, used to decide
+    issued->partially_paid->paid transitions. Deliberately excludes
+    last_debit_balance: that carried-forward figure is the customer's OTHER
+    still-unpaid bills, which stay open on their own rows - counting it here
+    too would make the same debt owed twice. The printed Last Debit Balance
+    row is display-only; paying it means settling those older bills, which
+    the Clerk's settlement flow (routers/accounts.py) allocates across."""
+    return float(inv.total_amount or 0)
 
 
 def _build_payment_breakdown(payments: list) -> dict:
@@ -261,8 +269,7 @@ async def customer_history(guest_id: int, db: Session = Depends(get_db), current
 
 
 def _gas_percentage(db: Session) -> float:
-    row = db.query(GasChargeRate).first()
-    return float(row.percentage) if row else 0.0
+    return _calc_gas_percentage(db)  # services/mess_charge_calc.py owns the policy
 
 
 # Display labels for compute_booking_price()'s components dict keys (see
@@ -298,7 +305,7 @@ def _gather_unbilled_items(db: Session, booking_id: int, *, mess_override: float
     fixed structural line (Extra Mattress/Late Fee) with neither set."""
     booking = db.query(Booking).filter(Booking.id == booking_id).first()
     room_items, mess_items, unpriced = [], [], []
-    amounts = {"room": 0.0, "mess_total": 0.0, "gas_total": 0.0,
+    amounts = {"room": 0.0, "mess_total": 0.0, "gas_total": 0.0, "misc_total": 0.0,
                "room_charges": 0.0, "other_mess_charges": 0.0}
     # Preview must reflect the same meal scaling the invoice will apply, or the
     # Clerk Desk total shown before checkout won't match the invoice produced.
@@ -375,10 +382,16 @@ def _gather_unbilled_items(db: Session, booking_id: int, *, mess_override: float
 
     gas_total = gas_override if gas_override is not None else compute_unbilled_gas_total(
         db, attendance_rows, meal_multiplier=meal_multiplier, fallback_percentage=_gas_percentage(db),
+        ala_carte_orders=ala_carte_orders,
     )
     if gas_total > 0:
         mess_items.append(InvoiceItemCreate(description="Sui Gas Charges on Messing", quantity=1, unit_price=gas_total, component_key="gas_total"))
     amounts["gas_total"] = gas_total
+    # Miscellaneous: a flat % of all food (cooked or not) - see mess_charge_calc.
+    misc_total = misc_charge(db, mess_total)
+    if misc_total > 0:
+        mess_items.append(InvoiceItemCreate(description="Miscellaneous Charges", quantity=1, unit_price=misc_total, component_key="misc_total"))
+    amounts["misc_total"] = misc_total
 
     charge_rows = db.query(BookingCharge).filter(
         BookingCharge.booking_id == booking_id, BookingCharge.invoiced_at.is_(None),
@@ -440,7 +453,7 @@ def _running_balance_payload(db: Session, booking: Booking) -> dict:
     room_items = [] if room_billed else gathered["room_items"]
     mess_items = [] if mess_billed else gathered["mess_items"]
     room_bill = 0.0 if room_billed else amounts["room"] + amounts["room_charges"]
-    mess_bill = 0.0 if mess_billed else amounts["mess_total"] + amounts["gas_total"] + amounts["other_mess_charges"]
+    mess_bill = 0.0 if mess_billed else amounts["mess_total"] + amounts["gas_total"] + amounts["misc_total"] + amounts["other_mess_charges"]
     # Online bookings pay the room charge in full in advance - netted out of
     # the preview here (capped at what's actually owed) so this preview stays
     # equal to what instant-checkout will actually charge/credit; the same
@@ -466,7 +479,7 @@ def _running_balance_payload(db: Session, booking: Booking) -> dict:
     booking_finalizer = db.query(User).filter(User.id == booking.booking_finalized_by).first() if booking.booking_finalized_by else None
     return {
         "room_amount": amounts["room"], "mess_charge_amount": amounts["mess_total"],
-        "gas_charge_amount": amounts["gas_total"],
+        "gas_charge_amount": amounts["gas_total"], "misc_charge_amount": amounts["misc_total"],
         "room_charges_amount": amounts["room_charges"], "other_mess_charges_amount": amounts["other_mess_charges"],
         "room_bill_total": room_bill, "mess_bill_total": mess_bill,
         "room_items": [preview(i) for i in room_items],
@@ -499,11 +512,11 @@ async def running_balance(booking_id: int, db: Session = Depends(get_db), curren
 def _gather_walkin_items(db: Session, guest: Guest, *, mess_override: float = None, gas_override: float = None):
     """Everything not yet invoiced for a standalone walk-in guest, consolidated
     the same way as _gather_unbilled_items: one "Extra Messing" line (a
-    walk-in has no ala-carte - KitchenOrder carries no guest_id, only routine
-    MealAttendance) and one "Sui Gas Charges on Messing" line."""
+    walk-in's routine meals + special orders from the kitchen order desk),
+    one "Sui Gas Charges on Messing" and one "Miscellaneous Charges" line."""
     mess_items, unpriced = [], []
     meal_multiplier = _walkin_meal_multiplier(db)
-    mess_total, mess_unpriced, attendance_rows, _ = compute_unbilled_mess_total(
+    mess_total, mess_unpriced, attendance_rows, ala_carte_orders = compute_unbilled_mess_total(
         db, guest_id=guest.id, meal_multiplier=meal_multiplier,
     )
     unpriced.extend(mess_unpriced)
@@ -513,12 +526,17 @@ def _gather_walkin_items(db: Session, guest: Guest, *, mess_override: float = No
 
     gas_total = gas_override if gas_override is not None else compute_unbilled_gas_total(
         db, attendance_rows, meal_multiplier=meal_multiplier, fallback_percentage=_gas_percentage(db),
+        ala_carte_orders=ala_carte_orders,
     )
     if gas_total > 0:
         mess_items.append(InvoiceItemCreate(description="Sui Gas Charges on Messing", quantity=1, unit_price=gas_total))
+    misc_total = misc_charge(db, mess_total)
+    if misc_total > 0:
+        mess_items.append(InvoiceItemCreate(description="Miscellaneous Charges", quantity=1, unit_price=misc_total))
 
     return {"mess_items": mess_items, "unpriced": unpriced, "attendance_rows": attendance_rows,
-            "mess_total": mess_total, "gas_total": gas_total}
+            "ala_carte_orders": ala_carte_orders,
+            "mess_total": mess_total, "gas_total": gas_total, "misc_total": misc_total}
 
 
 def _guest_bill_header(guest: Guest) -> dict:
@@ -544,7 +562,7 @@ def _guest_running_balance_payload(db: Session, guest: Guest) -> dict:
     ).all()
     mess_billed = any(inv.bill_type == "mess" for inv in invoices)
     mess_items = [] if mess_billed else gathered["mess_items"]
-    mess_bill = 0.0 if mess_billed else gathered["mess_total"] + gathered["gas_total"]
+    mess_bill = 0.0 if mess_billed else gathered["mess_total"] + gathered["gas_total"] + gathered["misc_total"]
     outstanding = sum(float(i.total_amount) - float(i.amount_paid) for i in invoices)
     preview = lambda item: {  # noqa: E731
         "description": item.description,
@@ -552,7 +570,7 @@ def _guest_running_balance_payload(db: Session, guest: Guest) -> dict:
     }
     return {
         "room_amount": 0.0, "mess_charge_amount": gathered["mess_total"],
-        "gas_charge_amount": gathered["gas_total"], "room_charges_amount": 0.0, "other_mess_charges_amount": 0.0,
+        "gas_charge_amount": gathered["gas_total"], "misc_charge_amount": gathered["misc_total"], "room_charges_amount": 0.0, "other_mess_charges_amount": 0.0,
         "room_bill_total": 0.0, "mess_bill_total": mess_bill,
         "room_items": [], "mess_items": [preview(i) for i in mess_items],
         "total": mess_bill, "outstanding_invoices": outstanding,
@@ -599,6 +617,8 @@ async def generate_guest_mess_bill(
     now = datetime.utcnow()
     for a in gathered["attendance_rows"]:
         a.invoiced_at = now
+    for o in gathered["ala_carte_orders"]:
+        o.invoiced_at = now
     db.commit()
     log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "invoices", invoice.id,
               after_state=serialize_model(invoice), ip_address=request.client.host)
@@ -624,10 +644,14 @@ async def mess_only_desk(db: Session = Depends(get_db), current_user=Depends(get
     # (a checked-in guest bills through checkout, not here).
     checked_in_guest_ids = {gid for (gid,) in db.query(Booking.guest_id).filter(
         Booking.status == "checked_in", Booking.guest_id.isnot(None)).all()}
-    guest_ids = {gid for (gid,) in db.query(MealAttendance.guest_id).filter(
+    guest_ids = ({gid for (gid,) in db.query(MealAttendance.guest_id).filter(
         MealAttendance.guest_id.isnot(None), MealAttendance.invoiced_at.is_(None),
         MealAttendance.status.in_(["booked", "attended", "no_show"]),
-    ).all()} - checked_in_guest_ids
+    ).all()} | {gid for (gid,) in db.query(KitchenOrder.guest_id).filter(
+        # special orders taken on the kitchen order desk for a walk-in
+        KitchenOrder.guest_id.isnot(None), KitchenOrder.is_ala_carte == True,
+        KitchenOrder.status == "served", KitchenOrder.invoiced_at.is_(None),
+    ).all()}) - checked_in_guest_ids
     guests = db.query(Guest).filter(Guest.id.in_(guest_ids)).all() if guest_ids else []
 
     items = []
@@ -635,9 +659,12 @@ async def mess_only_desk(db: Session = Depends(get_db), current_user=Depends(get
         bal = _guest_running_balance_payload(db, g)
         if bal["mess_bill_total"] <= 0.01 and not bal["unpriced_items"]:
             continue  # nothing priced to bill
+        sent = db.query(KitchenBillHandoff).filter(KitchenBillHandoff.guest_id == g.id).order_by(KitchenBillHandoff.sent_at.desc()).first()
         items.append({
             "id": g.id, "guest_name": g.full_name, "rank": None,
             "room_number": None, "status": "walk_in", "balance": bal,
+            # The kitchen's "send bill to clerk" - their food tab is closed.
+            "kitchen_sent_at": sent.sent_at if sent else None,
         })
 
     # Event invoices are also guest_id-linked (no booking) but aren't a walk-in
@@ -942,7 +969,7 @@ async def instant_checkout(
                 # the guest is still credited the full (capped) amount; this
                 # is purely what AG Branch retains from the mess's own net
                 # payout, tracked for reporting only.
-                ag_fee = gross_advance * get_setting_float(db, "ag_branch_fee_percentage", 10) / 100
+                ag_fee = gross_advance * ag_branch_pct(db) / 100
                 db.add(InvoicePayment(
                     invoice_id=room_invoice.id, amount=advance, method=PAYMENT_METHOD_ONLINE,
                     notes=f"Online booking advance - V/No {booking.online_voucher_no or '—'}",
@@ -950,7 +977,7 @@ async def instant_checkout(
                     received_by=current_user.id, created_at=received_at,
                 ))
                 room_invoice.amount_paid = advance
-                if advance >= float(room_invoice.total_amount) + float(room_invoice.last_debit_balance or 0) - 0.01:
+                if advance >= float(room_invoice.total_amount) - 0.01:
                     room_invoice.status = InvoiceStatus.PAID
                 elif advance > 0:
                     room_invoice.status = InvoiceStatus.PARTIALLY_PAID
@@ -1548,6 +1575,7 @@ async def record_payment(invoice_id: int, data: PaymentCreate, request: Request,
     payment = InvoicePayment(
         invoice_id=invoice_id, amount=data.amount, method=data.method,
         voucher_number=data.voucher_number, notes=data.notes, received_by=current_user.id,
+        ag_branch_fee=ag_branch_fee(db, data.method, data.amount),
     )
     db.add(payment)
 
@@ -1568,8 +1596,10 @@ async def record_payment(invoice_id: int, data: PaymentCreate, request: Request,
 async def payment_receipt_data(payment_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     """Print data for the mess's cash-receipt format ('Received from ... the
     sum of Rupees ... on account of Mess Bill ... by Cash/Cheque'). Same gate
-    as /desk - guest name and amount, and payment_id is directly enumerable."""
-    if not (check_permission(current_user, "billing", "view") or check_permission(current_user, "clerk_desk", "view")):
+    as /desk - guest name and amount, and payment_id is directly enumerable.
+    Also the Manager's read-only accounts_overview (reprinting from an account)."""
+    if not (check_permission(current_user, "billing", "view") or check_permission(current_user, "clerk_desk", "view")
+            or check_permission(current_user, "accounts_overview", "view")):
         raise HTTPException(status_code=403, detail="Permission denied")
     payment = db.query(InvoicePayment).filter(InvoicePayment.id == payment_id).first()
     if not payment:
@@ -1617,12 +1647,12 @@ async def billing_stats(db: Session = Depends(get_db), current_user=Depends(get_
 
     today_invoices = db.query(Invoice).filter(
         Invoice.issue_date == today,
-        Invoice.status.in_(["issued", "paid"]),
+        Invoice.status.in_(["issued", "partially_paid", "paid"]),
     ).all()
 
     month_total = sum(float(inv.total_amount) for inv in db.query(Invoice).filter(
         Invoice.issue_date >= month_start,
-        Invoice.status.in_(["issued", "paid"]),
+        Invoice.status.in_(["issued", "partially_paid", "paid"]),
     ).all())
 
     # Overdue is derived, not a stored status: an issued bill past its due
@@ -1643,12 +1673,14 @@ async def billing_stats(db: Session = Depends(get_db), current_user=Depends(get_
     utc_today = datetime.utcnow().date()
     utc_today_start = datetime.combine(utc_today, datetime.min.time())
     utc_month_start = datetime.combine(utc_today.replace(day=1), datetime.min.time())
-    today_payments = db.query(InvoicePayment).filter(InvoicePayment.created_at >= utc_today_start).all()
+    # Collections = real money only: bill payments made out of advance
+    # credit are excluded (that cash was counted when it was deposited) and
+    # advance deposits themselves are added - see services/ledger.py.
+    today_payments = _cash_rows(db, utc_today_start)
     today_collections = sum(float(p.amount) for p in today_payments)
     # Month-to-date collections - same UTC boundary as today_collections since
     # payment timestamps are stored in UTC.
-    month_collections = sum(float(p.amount) for p in db.query(InvoicePayment).filter(
-        InvoicePayment.created_at >= utc_month_start).all())
+    month_collections = sum(float(p.amount) for p in _cash_rows(db, utc_month_start))
     payment_methods_today: dict = {}
     for p in today_payments:
         method = p.method or "Cash"
@@ -1679,6 +1711,20 @@ async def billing_stats(db: Session = Depends(get_db), current_user=Depends(get_
         "today_discounts": round(today_discounts, 2),
         "month_collections": round(month_collections, 2),
     }
+
+
+def _cash_rows(db: Session, start_dt: datetime, end_dt: Optional[datetime] = None) -> list:
+    """Guest-side money actually received in [start_dt, end_dt): invoice
+    payments except those paid from advance credit, plus guest advance
+    deposits. Both row types expose .amount/.method."""
+    pq = db.query(InvoicePayment).filter(InvoicePayment.created_at >= start_dt,
+                                         or_(InvoicePayment.method.is_(None), InvoicePayment.method != PAYMENT_METHOD_CREDIT))
+    dq = db.query(CustomerCredit).filter(CustomerCredit.entry_type == "deposit", CustomerCredit.guest_id.isnot(None),
+                                         CustomerCredit.created_at >= start_dt)
+    if end_dt is not None:
+        pq = pq.filter(InvoicePayment.created_at < end_dt)
+        dq = dq.filter(CustomerCredit.created_at < end_dt)
+    return pq.all() + dq.all()
 
 
 def _period_bounds(period: str, date_str: Optional[str]):
@@ -1715,13 +1761,15 @@ async def billing_report_summary(period: str = Query("month", pattern="^(month|y
     end_dt = datetime.combine(end, datetime.min.time())
 
     invoices = db.query(Invoice).filter(Invoice.issue_date >= start, Invoice.issue_date < end).all()
-    billed = [inv for inv in invoices if inv.status.value in ("issued", "paid")]
+    # Part-paid bills are billed income too - partial payment is a normal path now.
+    billed = [inv for inv in invoices if inv.status.value in ("issued", "partially_paid", "paid")]
     voided = [inv for inv in invoices if inv.status.value == "void"]
 
-    room_revenue = sum(float(inv.total_amount) for inv in billed if inv.bill_type == "room")
-    mess_revenue = sum(float(inv.total_amount) for inv in billed if inv.bill_type == "mess")
-    total_revenue = sum(float(inv.total_amount) for inv in billed)
-    other_revenue = round(total_revenue - room_revenue - mess_revenue, 2)
+    # Shared definition (services/income.py): guest bills incl. part-paid,
+    # plus members' monthly bills (room/HRA -> room, the rest -> mess).
+    income = period_income(db, start, end, invoice_date_field="issue_date")
+    room_revenue, mess_revenue, total_revenue = income["room"], income["mess"], income["total"]
+    other_revenue = income["other"]
     discounts_total = sum(float(inv.discount) for inv in invoices if inv.discount)
 
     today = date.today()
@@ -1733,9 +1781,7 @@ async def billing_report_summary(period: str = Query("month", pattern="^(month|y
 
     # Cash in: money actually received during the period (payment date, not
     # invoice issue date - a payment can land against a bill issued earlier).
-    payments = db.query(InvoicePayment).filter(
-        InvoicePayment.created_at >= start_dt, InvoicePayment.created_at < end_dt,
-    ).all()
+    payments = _cash_rows(db, start_dt, end_dt)
     collections_total = sum(float(p.amount) for p in payments)
     collections_by_method: dict = {}
     for p in payments:
@@ -1773,6 +1819,7 @@ async def billing_report_summary(period: str = Query("month", pattern="^(month|y
             "waste": round(waste_cost, 2),
         },
         "other_revenue": max(other_revenue, 0.0),
+        "member_revenue": income["members"],
         "total_revenue": round(total_revenue, 2),
         "invoice_count": len(billed),
         "discounts_total": round(discounts_total, 2),
@@ -1797,20 +1844,19 @@ async def billing_stock_summary(limit: int = Query(8, ge=1, le=50),
         raise HTTPException(status_code=403, detail="Permission denied")
     items = db.query(InventoryItem).filter(InventoryItem.is_active == True).all()
     rows = []
-    total_value = 0.0
     low_stock_count = 0
+    value_by_item = stock_value_by_item(db)  # one definition app-wide
     for item in items:
         batches = db.query(StockBatch).filter(StockBatch.item_id == item.id, StockBatch.is_active == True).all()
         quantity = sum(b.quantity for b in batches)
-        value = sum(float(b.unit_cost or 0) * b.quantity for b in batches)
-        total_value += value
+        value = value_by_item.get(item.id, 0.0)
         if item.reorder_level and quantity <= item.reorder_level:
             low_stock_count += 1
         rows.append({"id": item.id, "name": item.name, "sku": item.sku, "unit": item.unit,
                       "quantity": quantity, "value": round(value, 2)})
     rows.sort(key=lambda r: r["value"], reverse=True)
     return {
-        "total_stock_value": round(total_value, 2),
+        "total_stock_value": total_stock_value(db),
         "low_stock_count": low_stock_count,
         "top_items": rows[:limit],
     }
@@ -1891,17 +1937,61 @@ async def export_payments(start: Optional[str] = Query(None), end: Optional[str]
                               headers={"Content-Disposition": f"attachment; filename=payments_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.xlsx"})
 
 
-def _ag_branch_query(db: Session, voucher_number: str, date_from: Optional[str], date_to: Optional[str]):
-    q = db.query(InvoicePayment).options(
-        joinedload(InvoicePayment.invoice).joinedload(Invoice.booking),
-    ).filter(InvoicePayment.ag_branch_fee.isnot(None))
-    if voucher_number:
-        q = q.filter(InvoicePayment.voucher_number.contains(voucher_number))
-    if date_from:
-        q = q.filter(InvoicePayment.created_at >= datetime.strptime(date_from, "%Y-%m-%d"))
-    if date_to:
-        q = q.filter(InvoicePayment.created_at < datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1))
-    return q.order_by(InvoicePayment.created_at.desc())
+def _ag_branch_rows(db: Session, voucher_number: str, date_from: Optional[str], date_to: Optional[str]) -> list[dict]:
+    """Every Online/AG Branch money row, from all three places online money
+    lands: guest bill payments, member mess-bill payments, and advance
+    deposits. AG Branch keeps its percentage of the ONLINE portion only - in
+    a split cash+online settlement each mode is its own row, so the cash row
+    never appears here. Rows recorded before the fee was stored on every
+    online payment (only the checkout auto-advance used to get one) fall
+    back to pct x amount, so history is covered without a backfill."""
+    pct = ag_branch_pct(db)
+    start = datetime.strptime(date_from, "%Y-%m-%d") if date_from else None
+    end = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1) if date_to else None
+
+    def bounded(q, model):
+        q = q.filter(model.method == PAYMENT_METHOD_ONLINE)
+        if voucher_number:
+            q = q.filter(model.voucher_number.contains(voucher_number))
+        if start:
+            q = q.filter(model.created_at >= start)
+        if end:
+            q = q.filter(model.created_at < end)
+        return q
+
+    def fee_of(p):
+        return float(p.ag_branch_fee) if p.ag_branch_fee is not None else round(float(p.amount) * pct / 100, 2)
+
+    rows = []
+    for p in bounded(db.query(InvoicePayment).options(joinedload(InvoicePayment.invoice).joinedload(Invoice.booking)), InvoicePayment).limit(5000).all():
+        inv = p.invoice
+        b = inv.booking if inv else None
+        name = _guest_display_name(b) if b else (inv.guest.full_name if inv and inv.guest else None)
+        rows.append({"payment_id": p.id, "kind": "guest_bill", "voucher_number": p.voucher_number, "customer_name": name,
+                     "booking_reference": b.booking_reference if b else None, "invoice_number": inv.invoice_number if inv else None,
+                     "gross_advance": float(p.amount), "ag_branch_fee": fee_of(p), "date": p.created_at})
+    for p in bounded(db.query(MessBillPayment).options(joinedload(MessBillPayment.mess_bill).joinedload(MessBill.member)), MessBillPayment).limit(5000).all():
+        bill = p.mess_bill
+        m = bill.member if bill else None
+        rows.append({"payment_id": p.id, "kind": "member_bill", "voucher_number": p.voucher_number,
+                     "customer_name": f"{m.rank} {m.full_name}" if m else None, "booking_reference": None,
+                     "invoice_number": f"Mess Bill {bill.month:02d}/{bill.year}" if bill else None,
+                     "gross_advance": float(p.amount), "ag_branch_fee": fee_of(p), "date": p.created_at})
+    for c in bounded(db.query(CustomerCredit).filter(CustomerCredit.entry_type == "deposit"), CustomerCredit).limit(5000).all():
+        name = None
+        if c.guest_id:
+            g = db.query(Guest).filter(Guest.id == c.guest_id).first()
+            name = g.full_name if g else None
+        elif c.member_id:
+            m = db.query(Member).filter(Member.id == c.member_id).first()
+            name = f"{m.rank} {m.full_name}" if m else None
+        rows.append({"payment_id": c.id, "kind": "advance_deposit", "voucher_number": c.voucher_number, "customer_name": name,
+                     "booking_reference": None, "invoice_number": "Advance credit",
+                     "gross_advance": float(c.amount), "ag_branch_fee": fee_of(c), "date": c.created_at})
+    for r in rows:
+        r["net_amount"] = round(r["gross_advance"] - r["ag_branch_fee"], 2)
+    rows.sort(key=lambda r: r["date"] or datetime.min, reverse=True)
+    return rows
 
 
 @router.get("/ag-branch-advances")
@@ -1910,31 +2000,26 @@ async def list_ag_branch_advances(
     page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db), current_user=Depends(get_current_user),
 ):
-    """Online-booking advance payments with their AG Branch 10% deduction
-    broken out - voucher search + the four figures the spec requires
-    (gross/fee/net/customer). Every row here is strictly an online-advance
-    payment (ag_branch_fee is only ever set on those, see instant_checkout)."""
+    """AG Branch report - every online payment (guest bill, member bill,
+    advance deposit) with AG Branch's cut of that online amount broken out.
+    Totals are computed over the whole filtered set, not just this page."""
     if not check_permission(current_user, "billing", "view"):
         raise HTTPException(status_code=403, detail="Permission denied")
-    q = _ag_branch_query(db, voucher_number, date_from, date_to)
-    total = q.count()
-    payments = q.offset((page - 1) * page_size).limit(page_size).all()
+    rows = _ag_branch_rows(db, voucher_number, date_from, date_to)
+    totals = {
+        "gross": round(sum(r["gross_advance"] for r in rows), 2),
+        "fee": round(sum(r["ag_branch_fee"] for r in rows), 2),
+        "net": round(sum(r["net_amount"] for r in rows), 2),
+    }
+    page_rows = rows[(page - 1) * page_size: page * page_size]
+    return {"items": page_rows, "total": len(rows), "totals": totals, "fee_percentage": ag_branch_pct(db)}
 
-    items = []
-    for p in payments:
-        inv = p.invoice
-        b = inv.booking if inv else None
-        gross = float(p.amount)
-        fee = float(p.ag_branch_fee or 0)
-        items.append({
-            "payment_id": p.id, "voucher_number": p.voucher_number,
-            "customer_name": _guest_display_name(b) if b else None,
-            "booking_reference": b.booking_reference if b else None,
-            "invoice_number": inv.invoice_number if inv else None,
-            "gross_advance": gross, "ag_branch_fee": fee, "net_amount": gross - fee,
-            "date": p.created_at,
-        })
-    return {"items": items, "total": total}
+
+_AG_KIND_LABELS = {"guest_bill": "Guest bill", "member_bill": "Member bill", "advance_deposit": "Advance deposit"}
+
+
+def _ag_against(r: dict) -> str:
+    return f"{_AG_KIND_LABELS[r['kind']]} {r['invoice_number'] or ''}".strip()
 
 
 @router.get("/export/ag-branch-advances")
@@ -1944,28 +2029,26 @@ async def export_ag_branch_advances(
 ):
     if not check_permission(current_user, "billing", "view"):
         raise HTTPException(status_code=403, detail="Permission denied")
-    payments = _ag_branch_query(db, voucher_number, date_from, date_to).limit(5000).all()
+    rows = _ag_branch_rows(db, voucher_number, date_from, date_to)
+    pct = ag_branch_pct(db)
 
     wb = Workbook()
     ws = wb.active
-    ws.title = "AG Branch Advances"
-    ws.append(["Voucher Number", "Customer Name & Rank", "Gross Advance Received", "10% AG Branch Fee Deducted", "Net Amount Received by Mess", "Date", "Booking Ref"])
-    for p in payments:
-        inv = p.invoice
-        b = inv.booking if inv else None
-        gross = float(p.amount)
-        fee = float(p.ag_branch_fee or 0)
+    ws.title = "AG Branch Report"
+    ws.append(["Voucher Number", "Customer", "Against", "Online Amount Received", f"{pct:g}% AG Branch Fee", "Net Amount Received by Mess", "Date", "Booking Ref"])
+    for r in rows:
         ws.append([
-            p.voucher_number or "", _guest_display_name(b) if b else "",
-            gross, fee, gross - fee,
-            p.created_at.isoformat() if p.created_at else "", b.booking_reference if b else "",
+            r["voucher_number"] or "", r["customer_name"] or "", _ag_against(r),
+            r["gross_advance"], r["ag_branch_fee"], r["net_amount"],
+            r["date"].isoformat() if r["date"] else "", r["booking_reference"] or "",
         ])
+    ws.append(["", "Total", "", sum(r["gross_advance"] for r in rows), sum(r["ag_branch_fee"] for r in rows), sum(r["net_amount"] for r in rows), "", ""])
 
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                              headers={"Content-Disposition": f"attachment; filename=ag_branch_advances_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.xlsx"})
+                              headers={"Content-Disposition": f"attachment; filename=ag_branch_report_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.xlsx"})
 
 
 @router.get("/export/ag-branch-advances/pdf")
@@ -1975,7 +2058,8 @@ async def export_ag_branch_advances_pdf(
 ):
     if not check_permission(current_user, "billing", "view"):
         raise HTTPException(status_code=403, detail="Permission denied")
-    payments = _ag_branch_query(db, voucher_number, date_from, date_to).limit(5000).all()
+    rows_data = _ag_branch_rows(db, voucher_number, date_from, date_to)
+    pct = ag_branch_pct(db)
 
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import landscape, A4
@@ -1983,30 +2067,25 @@ async def export_ag_branch_advances_pdf(
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet
 
-    rows = [["Voucher Number", "Customer Name & Rank", "Gross Advance\nReceived", "10% AG Branch\nFee Deducted", "Net Amount\nReceived by Mess", "Date", "Booking Ref"]]
+    rows = [["Voucher Number", "Customer", "Against", "Online Amount\nReceived", f"{pct:g}% AG Branch\nFee", "Net Amount\nReceived by Mess", "Date"]]
     gross_total = fee_total = net_total = 0.0
-    for p in payments:
-        inv = p.invoice
-        b = inv.booking if inv else None
-        gross = float(p.amount)
-        fee = float(p.ag_branch_fee or 0)
-        net = gross - fee
-        gross_total += gross
-        fee_total += fee
-        net_total += net
+    for r in rows_data:
+        gross_total += r["gross_advance"]
+        fee_total += r["ag_branch_fee"]
+        net_total += r["net_amount"]
         rows.append([
-            p.voucher_number or "-", _guest_display_name(b) if b else "-",
-            f"{gross:,.2f}", f"{fee:,.2f}", f"{net:,.2f}",
-            p.created_at.strftime("%d-%m-%Y") if p.created_at else "-", b.booking_reference if b else "-",
+            r["voucher_number"] or "-", r["customer_name"] or "-", _ag_against(r),
+            f"{r['gross_advance']:,.2f}", f"{r['ag_branch_fee']:,.2f}", f"{r['net_amount']:,.2f}",
+            r["date"].strftime("%d-%m-%Y") if r["date"] else "-",
         ])
-    rows.append(["", "Total", f"{gross_total:,.2f}", f"{fee_total:,.2f}", f"{net_total:,.2f}", "", ""])
+    rows.append(["", "Total", "", f"{gross_total:,.2f}", f"{fee_total:,.2f}", f"{net_total:,.2f}", ""])
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), topMargin=15 * mm, bottomMargin=15 * mm)
     styles = getSampleStyleSheet()
     elements = [
         Paragraph(get_setting_str(db, "mess_name", "EME Officers Mess"), styles["Title"]),
-        Paragraph("AG Branch Advance Report", styles["Heading2"]),
+        Paragraph(f"AG Branch Report - {pct:g}% of online payments only", styles["Heading2"]),
         Spacer(1, 8),
     ]
     table = Table(rows, repeatRows=1)
@@ -2015,7 +2094,7 @@ async def export_ag_branch_advances_pdf(
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("ALIGN", (2, 0), (4, -1), "RIGHT"),
+        ("ALIGN", (3, 0), (5, -1), "RIGHT"),
         ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
         ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f3f4f6")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -2024,4 +2103,4 @@ async def export_ag_branch_advances_pdf(
     doc.build(elements)
     buf.seek(0)
     return StreamingResponse(buf, media_type="application/pdf",
-                              headers={"Content-Disposition": f"attachment; filename=ag_branch_advances_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.pdf"})
+                              headers={"Content-Disposition": f"attachment; filename=ag_branch_report_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.pdf"})

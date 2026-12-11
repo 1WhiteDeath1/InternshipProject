@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { ExportApprovals } from '@/components/exports/ExportApprovals';
 import { AnomalyMiniChart, type AnomalyDetail } from '@/components/AnomalyMiniChart';
 import {
   Bar, BarChart, ResponsiveContainer, XAxis, YAxis, Tooltip, Cell,
@@ -258,6 +259,8 @@ function ApprovalsTab() {
 
   const canApproveBillEdits = hasPermission(user, 'billing', 'approve');
   const canApproveMenu = hasPermission(user, 'menu', 'approve');
+  const canApproveExports = hasPermission(user, 'data_exports', 'approve');
+  const [exportPending, setExportPending] = useState(0);
 
   const fetchPending = async () => {
     setLoading(true);
@@ -357,7 +360,10 @@ function ApprovalsTab() {
         <h2 className="text-lg font-semibold">Approvals</h2>
         {editRequests.length > 0 && <Badge variant="destructive">{editRequests.length} bill correction{editRequests.length > 1 ? 's' : ''} pending</Badge>}
         {menuRequests.length > 0 && <Badge variant="destructive">{menuRequests.length} menu change{menuRequests.length > 1 ? 's' : ''} pending</Badge>}
+        {exportPending > 0 && <Badge variant="destructive">{exportPending} export request{exportPending > 1 ? 's' : ''} pending</Badge>}
       </div>
+
+      {canApproveExports && <ExportApprovals onChange={setExportPending} />}
 
       {canApproveBillEdits && (
         <Card>
@@ -468,7 +474,7 @@ function ApprovalsTab() {
         </Card>
       )}
 
-      {!canApproveBillEdits && !canApproveMenu && (
+      {!canApproveBillEdits && !canApproveMenu && !canApproveExports && (
         <Card>
           <CardContent className="text-center py-10 text-muted-foreground">Nothing to approve for your role.</CardContent>
         </Card>
@@ -483,7 +489,7 @@ export default function Alerts() {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const canViewAlerts = hasPermission(user, 'alerts', 'view');
-  const canApprove = hasPermission(user, 'billing', 'approve') || hasPermission(user, 'menu', 'approve');
+  const canApprove = hasPermission(user, 'billing', 'approve') || hasPermission(user, 'menu', 'approve') || hasPermission(user, 'data_exports', 'approve');
 
   const requested = searchParams.get('tab');
   const tab = requested === 'approvals' && canApprove ? 'approvals' : requested === 'alerts' && canViewAlerts ? 'alerts' : canViewAlerts ? 'alerts' : 'approvals';

@@ -25,6 +25,7 @@ import { QuickChargeModal } from '@/components/QuickChargeModal';
 import { QuickAddAttendantModal } from '@/components/QuickAddAttendantModal';
 import { QuickAddMemberModal } from '@/components/QuickAddMemberModal';
 import { QuickIncidentModal } from '@/components/QuickIncidentModal';
+import { TopBarSlotContext } from '@/components/topbar-slot';
 
 // Top-bar "fast action" shortcuts - each is a create/act-now action for one
 // module, restricted to the pages that belong to that module (matched by
@@ -34,18 +35,18 @@ const quickActionDefs: {
   key: string; label: string; icon: typeof Plus; match: (path: string) => boolean; variant?: 'default' | 'secondary';
   permission?: { module: string; action: string };
 }[] = [
-  { key: 'booking', label: 'New Booking', icon: Plus, match: p => p.startsWith('/bookings') },
-  { key: 'charge', label: 'Log Charge', icon: ReceiptIcon, match: p => p.startsWith('/billing'), variant: 'secondary' },
-  { key: 'scan', label: 'Scan Receipt', icon: Camera, match: p => p.startsWith('/stock') },
-  // Manager can view the Attendants directory (attendants:view, for the
-  // Activity History leaderboard) without roster CRUD - that stays Booking
-  // NCO's job, so this shortcut needs its own explicit permission check
-  // rather than just the path match every other quick action relies on.
+  // Every shortcut carries the permission its action needs, not just a path
+  // match: several pages are open to roles that can only VIEW them (Manager
+  // on Customer Billing and Members, Clerk on Members, Booking NCO on Mess
+  // Billing), and a shortcut they can see but not use just ends in a 403.
+  { key: 'booking', label: 'New Booking', icon: Plus, match: p => p.startsWith('/bookings'), permission: { module: 'bookings', action: 'create' } },
+  { key: 'charge', label: 'Log Charge', icon: ReceiptIcon, match: p => p.startsWith('/billing'), variant: 'secondary', permission: { module: 'billing', action: 'create' } },
+  { key: 'scan', label: 'Scan Receipt', icon: Camera, match: p => p.startsWith('/stock'), permission: { module: 'inventory', action: 'create' } },
   { key: 'attendant', label: 'Add Attendant', icon: UserCircle2, match: p => p.startsWith('/attendants'), permission: { module: 'attendants', action: 'create' } },
-  { key: 'member', label: 'Add Member', icon: IdCard, match: p => p.startsWith('/members') },
-  { key: 'incident', label: 'Report Incident', icon: ShieldAlert, match: p => p.startsWith('/security') },
-  { key: 'alacarte', label: 'Special Order', icon: OrderIcon, match: p => p.startsWith('/kitchen') },
-  { key: 'generate', label: 'Generate Bills', icon: RefreshCw, match: p => p.startsWith('/mess-billing') },
+  { key: 'member', label: 'Add Member', icon: IdCard, match: p => p.startsWith('/members'), permission: { module: 'members', action: 'create' } },
+  { key: 'incident', label: 'Report Incident', icon: ShieldAlert, match: p => p.startsWith('/security'), permission: { module: 'security', action: 'create' } },
+  { key: 'alacarte', label: 'Special Order', icon: OrderIcon, match: p => p.startsWith('/kitchen'), permission: { module: 'kitchen', action: 'create' } },
+  { key: 'generate', label: 'Generate Bills', icon: RefreshCw, match: p => p.startsWith('/mess-billing'), permission: { module: 'mess_billing', action: 'create' } },
 ];
 
 function QuickActionsDropdown({ actions, onSelect }: {
@@ -80,6 +81,7 @@ function SidebarNav() {
   const location = useLocation();
   const [alertCount, setAlertCount] = useState(0);
   const [directiveCount, setDirectiveCount] = useState(0);
+  const [exportReadyCount, setExportReadyCount] = useState(0);
 
   useEffect(() => {
     // Alerts and Approvals share one nav item/badge now (Alerts.tsx, tabbed)
@@ -90,15 +92,20 @@ function SidebarNav() {
     const canAlerts = hasPermission(user, 'alerts', 'view');
     const canBillingApprove = hasPermission(user, 'billing', 'approve');
     const canMenuApprove = hasPermission(user, 'menu', 'approve');
-    if (!canAlerts && !canBillingApprove && !canMenuApprove) return;
+    // Data Export: pending requests (approvers) join the Alerts badge;
+    // approved-but-not-downloaded ones badge the Data Export item.
+    const canExports = hasPermission(user, 'data_exports', 'view');
+    if (!canAlerts && !canBillingApprove && !canMenuApprove && !canExports) return;
     const fetchCount = async () => {
       try {
-        const [alertsRes, billRes, menuRes] = await Promise.all([
+        const [alertsRes, billRes, menuRes, exportRes] = await Promise.all([
           canAlerts ? api.get('/alerts/unread-count') : Promise.resolve({ data: { count: 0 } }),
           canBillingApprove ? api.get('/billing/edit-requests?status=pending') : Promise.resolve({ data: [] }),
           canMenuApprove ? api.get('/kitchen/menu/edit-requests?status=pending') : Promise.resolve({ data: [] }),
+          canExports ? api.get('/exports/requests/summary') : Promise.resolve({ data: { pending: 0, ready: 0 } }),
         ]);
-        setAlertCount(alertsRes.data.count + (billRes.data?.length || 0) + (menuRes.data?.length || 0));
+        setAlertCount(alertsRes.data.count + (billRes.data?.length || 0) + (menuRes.data?.length || 0) + (exportRes.data?.pending || 0));
+        setExportReadyCount(exportRes.data?.ready || 0);
       } catch { /* silent - badge just stays at its last known value */ }
     };
     fetchCount();
@@ -123,6 +130,7 @@ function SidebarNav() {
   const noDashboard = homePath !== '/dashboard';
 
   const filteredNav = navItems.filter(item => {
+    if (item.hidden) return false;
     if (item.path === '/dashboard' && noDashboard) return false;
     if (item.requiredPermission && !hasPermission(user, item.requiredPermission.module, item.requiredPermission.action)) return false;
     if (item.requiredPermissionAny && !item.requiredPermissionAny.some(p => hasPermission(user, p.module, p.action))) return false;
@@ -134,7 +142,7 @@ function SidebarNav() {
   const renderItem = (item: NavItem) => {
     const isActive = location.pathname === item.path;
     const Icon = item.icon;
-    const badgeCount = item.badge === 'alertCount' ? alertCount : item.badge === 'directiveCount' ? directiveCount : 0;
+    const badgeCount = item.badge === 'alertCount' ? alertCount : item.badge === 'directiveCount' ? directiveCount : item.badge === 'exportReadyCount' ? exportReadyCount : 0;
     return (
       <SidebarMenuItem key={item.path}>
         <SidebarMenuButton isActive={isActive} tooltip={item.label} onClick={() => navigate(item.path)}>
@@ -142,7 +150,7 @@ function SidebarNav() {
           <span>{item.label}</span>
         </SidebarMenuButton>
         {badgeCount > 0 && (
-          <SidebarMenuBadge className={item.badge === 'alertCount' ? 'bg-red-500 text-white' : 'bg-violet-500 text-white'}>
+          <SidebarMenuBadge className={item.badge === 'alertCount' ? 'bg-red-500 text-white' : item.badge === 'exportReadyCount' ? 'bg-emerald-600 text-white' : 'bg-violet-500 text-white'}>
             {badgeCount}
           </SidebarMenuBadge>
         )}
@@ -192,6 +200,8 @@ export default function Layout() {
   const [quickAttendantOpen, setQuickAttendantOpen] = useState(false);
   const [quickMemberOpen, setQuickMemberOpen] = useState(false);
   const [quickIncidentOpen, setQuickIncidentOpen] = useState(false);
+  // Where the current page may put its own small top-bar actions.
+  const [topBarSlot, setTopBarSlot] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!loading && !user) navigate('/login');
@@ -249,7 +259,8 @@ export default function Layout() {
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset>
+      {/* min-w-0: a wide table scrolls inside the page instead of widening the whole app past the window */}
+      <SidebarInset className="min-w-0">
         {/* Top Bar */}
         <header className="h-16 bg-card border-b border-border flex items-center px-4 sm:px-6 justify-between flex-shrink-0 gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -268,6 +279,7 @@ export default function Layout() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+            <div ref={setTopBarSlot} className="flex items-center empty:hidden" />
             {activeQuickActions.length > 0 && (
               <div className="flex items-center gap-2">
                 {activeQuickActions.map(action => {
@@ -312,7 +324,9 @@ export default function Layout() {
 
         {/* Page Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <Outlet />
+          <TopBarSlotContext.Provider value={topBarSlot}>
+            <Outlet />
+          </TopBarSlotContext.Provider>
         </main>
       </SidebarInset>
 

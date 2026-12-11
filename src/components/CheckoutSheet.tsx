@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from 'sonner';
 import { BedDouble, Receipt, UtensilsCrossed, CheckCircle2, Circle, ChevronRight, X, Plus } from 'lucide-react';
-import { BillPrintView } from '@/components/BillPrint';
+import { BillSheet } from '@/components/billing/BillSheet';
 import { ChargeSplitBar } from '@/components/ChargeSplitBar';
 import { formatCurrency } from '@/lib/currency';
 import { ROOM_CHARGE_HEADS, MESS_CHARGE_HEADS, CUSTOM_CHARGE_HEAD, selectClass } from '@/pages/bookings/shared';
@@ -228,7 +228,6 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
   const [balance, setBalance] = useState<RunningBalance | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
   const [printInvoiceIds, setPrintInvoiceIds] = useState<number[] | null>(null);
-  const [printBookingId, setPrintBookingId] = useState<number | null>(null);
 
   const [roomDialogOpen, setRoomDialogOpen] = useState(false);
   const [messDialogOpen, setMessDialogOpen] = useState(false);
@@ -260,7 +259,6 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
     try {
       const res = await api.get(`/billing/bookings/${guest.id}/master-invoice`);
       setPrintInvoiceIds((res.data.source_invoices as { id: number }[]).map(i => i.id));
-      setPrintBookingId(guest.id);
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to load the existing invoice')); }
   };
 
@@ -302,7 +300,6 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
       const res = await api.post(`/billing/bookings/${guest.id}/instant-checkout`, body);
       const invoices: { id: number; bill_type: string }[] = res.data.invoices;
       setPrintInvoiceIds(invoices.map(i => i.id));
-      setPrintBookingId(guest.id);
       toast.success(`${guest.guest_name} — invoice generated (Rs ${res.data.grand_total.toLocaleString('en-US')})`);
       if (res.data.late_checkout_fee > 0) toast.info(`Late checkout fee ${formatCurrency(res.data.late_checkout_fee)} added to the room bill`);
       if (res.data.unpriced_items?.length) toast.warning(`Not billed (needs pricing): ${res.data.unpriced_items.join(', ')}`);
@@ -332,7 +329,7 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
                     {balance.kitchen_finalized_by_name
                       ? <CheckCircle2 size={13} className="text-emerald-600" />
                       : <Circle size={13} />}
-                    Kitchen{balance.kitchen_finalized_by_name ? `: finalized by ${balance.kitchen_finalized_by_name}` : ': not finalized'}
+                    {balance.kitchen_finalized_by_name ? `Kitchen sent the food bill (${balance.kitchen_finalized_by_name})` : "Kitchen hasn't sent the food bill yet"}
                   </span>
                   <span className="flex items-center gap-1">
                     {balance.booking_finalized_by_name
@@ -412,9 +409,9 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
         </>
       )}
 
-      <BillPrintView invoiceIds={printInvoiceIds} bookingId={printBookingId ?? undefined}
-        onClose={() => { setPrintInvoiceIds(null); setPrintBookingId(null); }}
-        allowPayments onPaymentsChanged={() => { fetchBalance(); onDone?.(); }} />
+      <BillSheet invoiceIds={printInvoiceIds}
+        onClose={() => setPrintInvoiceIds(null)}
+        onChanged={() => { fetchBalance(); onDone?.(); }} />
     </>
   );
 }

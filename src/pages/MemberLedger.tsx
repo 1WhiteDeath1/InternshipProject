@@ -9,6 +9,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
 import { ArrowLeft, IdCard } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
+import { CustomerStatementPanel } from '@/components/billing/CustomerStatementPanel';
+import { useAuth } from '@/contexts/useAuth';
+import { hasPermission } from '@/contexts/auth-context';
 
 interface MemberDetail {
   id: number; service_number: string; full_name: string; rank: string; unit: string | null;
@@ -48,6 +51,16 @@ export default function MemberLedger() {
   const { id } = useParams<{ id: string }>();
   const memberId = parseInt(id ?? '', 10);
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // Same account view guests get on Customer Billing - only for roles that
+  // can see money (the members roster itself is wider than that). Manager
+  // sees it read-only through accounts_overview.
+  const canSeeAccount = hasPermission(user, 'billing', 'view') || hasPermission(user, 'clerk_desk', 'view')
+    || hasPermission(user, 'accounts_overview', 'view');
+  // The monthly mess-bill figures in the Room and Dining tabs. Kitchen NCO
+  // manages the roster but has no money access, so for them those tables
+  // are left out instead of showing a misleading "No mess bills yet".
+  const canSeeMessBills = hasPermission(user, 'mess_billing', 'view') || hasPermission(user, 'accounts_overview', 'view');
 
   const [member, setMember] = useState<MemberDetail | null>(null);
   const [residencies, setResidencies] = useState<Residency[]>([]);
@@ -59,16 +72,18 @@ export default function MemberLedger() {
     if (!Number.isFinite(memberId)) return;
     queueMicrotask(() => {
       setLoading(true);
-      Promise.all([
-        api.get(`/members/${memberId}`),
-        api.get(`/members/${memberId}/residencies`),
-        api.get(`/mess-billing/bills?member_id=${memberId}&page_size=100`),
-      ]).then(([m, r, b]) => {
-        setMember(m.data);
-        setResidencies(r.data);
-        setBills(b.data.items);
-      }).catch(err => toast.error(getErrorMessage(err, 'Failed to load member ledger')))
-        .finally(() => setLoading(false));
+      // Each section loads on its own, so one blocked or failed request can
+      // never leave the whole page stuck on "Loading...".
+      Promise.allSettled([
+        api.get(`/members/${memberId}`).then(m => setMember(m.data)),
+        api.get(`/members/${memberId}/residencies`).then(r => setResidencies(r.data)),
+        canSeeMessBills
+          ? api.get(`/mess-billing/bills?member_id=${memberId}&page_size=100`).then(b => setBills(b.data.items))
+          : Promise.resolve(),
+      ]).then(results => {
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+        if (failed) toast.error(getErrorMessage(failed.reason, 'Failed to load part of the member ledger'));
+      }).finally(() => setLoading(false));
       // Fetched separately, non-blocking - permission-gated slightly
       // differently (kitchen:view/members:view/clerk_desk:view/billing:view)
       // than the ledger's own core data, so a 403 here shouldn't break the page.
@@ -76,7 +91,7 @@ export default function MemberLedger() {
         .then(h => setDiningHistory(h.data))
         .catch(() => { /* dining history is a secondary section */ });
     });
-  }, [memberId]);
+  }, [memberId, canSeeMessBills]);
 
   if (!Number.isFinite(memberId)) {
     return <p className="text-muted-foreground">Invalid member.</p>;
@@ -89,6 +104,7 @@ export default function MemberLedger() {
       <Card>
         <CardContent className="p-5">
           {loading && !member && <p className="text-muted-foreground">Loading...</p>}
+          {!loading && !member && <p className="text-muted-foreground">This member could not be loaded.</p>}
           {member && (
             <div className="flex items-center justify-between flex-wrap gap-3">
               <div>
@@ -105,11 +121,20 @@ export default function MemberLedger() {
         </CardContent>
       </Card>
 
-      <Tabs defaultValue="room">
-        <TabsList className="grid w-full grid-cols-2 max-w-xs">
+      <Tabs defaultValue={canSeeAccount ? 'account' : 'room'}>
+        <TabsList>
+          {canSeeAccount && <TabsTrigger value="account">Bills &amp; Payments</TabsTrigger>}
           <TabsTrigger value="room">Room Allocation</TabsTrigger>
-          <TabsTrigger value="dining">Dining & Mess Account</TabsTrigger>
+          <TabsTrigger value="dining">{canSeeMessBills ? 'Dining & Mess Account' : 'Meal History'}</TabsTrigger>
         </TabsList>
+
+        {canSeeAccount && memberId > 0 && (
+          <TabsContent value="account">
+            <Card><CardContent className="p-4">
+              <CustomerStatementPanel customer={{ kind: 'member', id: memberId }} compactHeader />
+            </CardContent></Card>
+          </TabsContent>
+        )}
 
         <TabsContent value="room" className="space-y-4">
           <Card>
@@ -131,7 +156,7 @@ export default function MemberLedger() {
               </Table>
             </CardContent>
           </Card>
-          <Card>
+          {canSeeMessBills && <Card>
             <CardContent className="p-0">
               <Table>
                 <TableHeader><TableRow><TableHead>Period</TableHead><TableHead>Room/HRA Charge</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
@@ -147,11 +172,11 @@ export default function MemberLedger() {
                 </TableBody>
               </Table>
             </CardContent>
-          </Card>
+          </Card>}
         </TabsContent>
 
         <TabsContent value="dining">
-          <Card>
+          {canSeeMessBills && <Card className="mb-4">
             <CardContent className="p-0">
               <Table>
                 <TableHeader><TableRow><TableHead>Period</TableHead><TableHead>Menu</TableHead><TableHead>Extras</TableHead><TableHead>A La Carte</TableHead><TableHead>Discount</TableHead><TableHead>Total</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
@@ -171,9 +196,9 @@ export default function MemberLedger() {
                 </TableBody>
               </Table>
             </CardContent>
-          </Card>
+          </Card>}
 
-          <Card className="mt-4">
+          <Card>
             <CardContent className="p-4 space-y-2">
               <p className="text-sm font-semibold">Meal History</p>
               <p className="text-xs text-muted-foreground">Every meal attended and à la carte order this member has ever had - the day-to-day detail behind the monthly totals above.</p>

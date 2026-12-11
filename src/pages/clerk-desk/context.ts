@@ -30,6 +30,19 @@ export interface UnsettledInvoice {
 
 export interface DeskFeed { items: DeskGuest[]; unsettled_invoices: UnsettledInvoice[]; }
 
+/** One group per guest stay: a guest's room and mess bills settle together,
+    so every "bills to settle" count in the app counts these groups (people),
+    never raw invoices. The dashboard's useBillGroups uses the same key. */
+export function groupUnsettled(invoices: UnsettledInvoice[]): UnsettledInvoice[][] {
+  const groups = new Map<string, UnsettledInvoice[]>();
+  for (const inv of invoices) {
+    const key = String(inv.booking_id ?? `inv-${inv.id}`);
+    const g = groups.get(key);
+    if (g) g.push(inv); else groups.set(key, [inv]);
+  }
+  return [...groups.values()];
+}
+
 export interface MemberBill {
   id: number;
   member_id: number;

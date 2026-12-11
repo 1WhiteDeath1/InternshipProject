@@ -12,6 +12,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models import (
+    KitchenBillHandoff, Guest, SystemSetting, SPECIAL_ORDER_ITEM_NAME,
     KitchenOrder, MenuItem, MenuItemEditRequest, GasChargeRate, GasChargeRateHistory,
     MealAttendance, Member, MemberStatus, Booking, AlertSeverity, EditRequestStatus, FeatureFlag,
 )
@@ -19,6 +20,7 @@ from backend.models.enums import MealType, AttendanceStatus
 from backend.schemas import (
     KitchenOrderCreate, KitchenOrderPrepareRequest, DishPricingSet, CopyLastMealRequest,
     MenuItemProposal, EditRequestReject, GasChargeRateUpdate,
+    WalkInCreate, KitchenHandoffCreate, MenuCookedUpdate, MiscRateUpdate,
 )
 from backend.auth import get_current_user, check_permission, PermissionChecker
 from backend.audit import log_audit, serialize_model, AuditAction
@@ -27,7 +29,8 @@ from backend.services.mess_billing_calc import get_setting_float
 from backend.services.meal_cutoff import get_meal_cutoff_time, is_locked
 from backend.services.mess_charge_calc import (
     compute_unbilled_mess_total, compute_unbilled_gas_total, get_order_history, meal_multiplier_for_booking,
-    get_member_gas_total,
+    get_member_gas_total, gas_percentage as _policy_gas_percentage, misc_percentage, misc_charge,
+    order_unit_price, order_is_cooked,
 )
 from backend.alerts import create_alert
 
@@ -399,6 +402,8 @@ def _consumer_name(order: KitchenOrder) -> str | None:
         return order.member.full_name
     if order.booking_id and order.booking:
         return order.booking.guest_name
+    if order.guest_id and order.guest:
+        return order.guest.full_name
     return None
 
 
@@ -406,17 +411,31 @@ def _consumer_name(order: KitchenOrder) -> str | None:
 async def create_kitchen_order(data: KitchenOrderCreate, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     if not check_permission(current_user, "kitchen", "create"):
         raise HTTPException(status_code=403, detail="Permission denied")
-    menu_item = db.query(MenuItem).filter(MenuItem.id == data.menu_item_id).first()
-    if not menu_item:
-        raise HTTPException(status_code=404, detail="Menu item not found")
+    if data.menu_item_id:
+        menu_item = db.query(MenuItem).filter(MenuItem.id == data.menu_item_id).first()
+        if not menu_item:
+            raise HTTPException(status_code=404, detail="Menu item not found")
+        unit_price = float(menu_item.price)
+    else:
+        if not data.is_ala_carte:
+            raise HTTPException(status_code=400, detail="A dish that isn't on the menu can only be a special order for a customer")
+        menu_item = _special_order_item(db)
+        unit_price = float(data.custom_price or 0)
     if data.is_ala_carte:
         if data.member_id and not db.query(Member).filter(Member.id == data.member_id).first():
             raise HTTPException(status_code=404, detail="Member not found")
         if data.booking_id and not db.query(Booking).filter(Booking.id == data.booking_id).first():
             raise HTTPException(status_code=404, detail="Booking not found")
+        if data.guest_id and not db.query(Guest).filter(Guest.id == data.guest_id).first():
+            raise HTTPException(status_code=404, detail="Walk-in guest not found")
 
-    order = KitchenOrder(menu_item_id=data.menu_item_id, quantity_ordered=data.quantity_ordered, notes=data.notes, status="pending", source="manual", ordered_by=current_user.id)
+    order = KitchenOrder(menu_item_id=menu_item.id, quantity_ordered=data.quantity_ordered, notes=data.notes, status="pending", source="manual", ordered_by=current_user.id)
     if data.is_ala_carte:
+        order.unit_price = unit_price
+        if not data.menu_item_id:
+            order.custom_name = data.custom_name.strip()
+            order.is_cooked = True if data.is_cooked is None else data.is_cooked
+        order.guest_id = data.guest_id
         sla_minutes = data.sla_minutes or int(get_setting_float(db, "ala_carte_default_sla_minutes", 45))
         order.is_ala_carte = True
         order.consumer_type = data.consumer_type
@@ -429,7 +448,7 @@ async def create_kitchen_order(data: KitchenOrderCreate, request: Request, db: S
     db.refresh(order)
 
     log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "kitchen_orders", order.id, after_state=serialize_model(order), ip_address=request.client.host)
-    return order
+    return _desk_order_out(db, order)
 
 
 @router.get("/suggested-orders")
@@ -596,8 +615,8 @@ async def complete_ala_carte_order(order_id: int, request: Request, db: Session 
     if not order.is_ala_carte:
         raise HTTPException(status_code=400, detail="Only an a la carte order uses this transition")
     _recompute_ala_carte_status(db, order)
-    if order.status not in ("cooking", "late"):
-        raise HTTPException(status_code=400, detail="Only a cooking or late order can be completed")
+    if order.status not in ("pending", "cooking", "late"):
+        raise HTTPException(status_code=400, detail="Only an open order can be marked served")
 
     before = serialize_model(order)
     order.status = "served"
@@ -730,7 +749,8 @@ async def list_menu_items(meal_type: str = "", for_date: str = Query("", alias="
         query = query.filter(or_(MenuItem.day_of_week.is_(None), MenuItem.day_of_week == weekday))
     items = query.order_by(MenuItem.day_of_week, MenuItem.name).all()
     return [{"id": i.id, "name": i.name, "meal_type": i.meal_type.value, "day_of_week": i.day_of_week,
-             "price": float(i.price), "is_active": i.is_active} for i in items]
+             "price": float(i.price), "is_active": i.is_active,
+             "is_cooked": True if i.is_cooked is None else bool(i.is_cooked)} for i in items]
 
 
 @router.post("/menu")
@@ -913,8 +933,7 @@ def _can_view_mess_overview(current_user) -> bool:
 
 
 def _gas_percentage(db: Session) -> float:
-    row = db.query(GasChargeRate).first()
-    return float(row.percentage) if row else 0.0
+    return _policy_gas_percentage(db)
 
 
 @router.get("/mess-charges-overview")
@@ -1034,26 +1053,324 @@ async def kitchen_departures(db: Session = Depends(get_db), current_user=Depends
 
 @router.post("/departures/{booking_id}/finalize")
 async def finalize_kitchen_departure(booking_id: int, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Kept for older clients only. It used to be a second, weaker way to say
+    "this guest's food bill is final" (no open-order check, no totals
+    snapshot). There is now one action - send-to-clerk - and this is an alias
+    for it, so both paths can never disagree again."""
+    await send_to_clerk("room", booking_id, KitchenHandoffCreate(), request, db, current_user)
+    db.expire_all()
+    booking = db.query(Booking).filter(Booking.id == booking_id).first()
+    return {"kitchen_finalized_at": booking.kitchen_finalized_at, "kitchen_finalized_by_name": current_user.full_name}
+
+
+
+# ======================================================================
+# Order desk - take a customer's order fast, see what's pending / done,
+# know who is checking out, and send the food bill to the Clerk.
+# ======================================================================
+
+def _special_order_item(db: Session) -> MenuItem:
+    """The hidden, inactive menu row every off-menu special order points at
+    (keeps kitchen_orders.menu_item_id NOT NULL); created on first use."""
+    item = db.query(MenuItem).filter(MenuItem.name == SPECIAL_ORDER_ITEM_NAME).first()
+    if not item:
+        item = MenuItem(name=SPECIAL_ORDER_ITEM_NAME, meal_type=MealType.LUNCH, price=0, is_active=False, is_cooked=True)
+        db.add(item)
+        db.flush()
+    return item
+
+
+def _desk_order_out(db: Session, o: KitchenOrder) -> dict:
+    if o.is_ala_carte:
+        _recompute_ala_carte_status(db, o)
+    unit = order_unit_price(o)
+    return {
+        "id": o.id, "name": o.dish_name, "is_special": bool(o.custom_name), "quantity": o.quantity_ordered,
+        "unit_price": unit, "amount": round(unit * o.quantity_ordered, 2), "is_cooked": order_is_cooked(o),
+        "status": o.status, "notes": o.notes, "created_at": o.created_at, "due_at": o.due_at,
+        "cooking_started_at": o.cooking_started_at, "billed": o.invoiced_at is not None,
+    }
+
+
+def _customer_filter(kind: str, cid: int):
+    if kind == "room":
+        return KitchenOrder.booking_id == cid
+    if kind == "walk_in":
+        return KitchenOrder.guest_id == cid
+    if kind == "member":
+        return KitchenOrder.member_id == cid
+    raise HTTPException(status_code=400, detail="Unknown customer type")
+
+
+def _latest_handoff(db: Session, kind: str, cid: int, month: int | None = None, year: int | None = None):
+    q = db.query(KitchenBillHandoff)
+    if kind == "room":
+        q = q.filter(KitchenBillHandoff.booking_id == cid)
+    elif kind == "walk_in":
+        q = q.filter(KitchenBillHandoff.guest_id == cid)
+    else:
+        q = q.filter(KitchenBillHandoff.member_id == cid)
+        if month and year:
+            q = q.filter(KitchenBillHandoff.month == month, KitchenBillHandoff.year == year)
+    return q.order_by(KitchenBillHandoff.sent_at.desc()).first()
+
+
+def _food_charges(db: Session, kind: str, cid: int) -> dict:
+    """What the kitchen has put on this customer's tab and not yet been
+    billed: food, gas (cooked food only) and misc - the same figures the
+    Clerk's bill will compute. Members: this month's special orders only
+    (their routine messing is priced at month end from attendance)."""
+    gas_pct = _gas_percentage(db)
+    if kind == "room":
+        booking = db.query(Booking).filter(Booking.id == cid).first()
+        mult = meal_multiplier_for_booking(db, booking)
+        food, unpriced, att, ala = compute_unbilled_mess_total(db, booking_id=cid, meal_multiplier=mult)
+        gas = compute_unbilled_gas_total(db, att, meal_multiplier=mult, fallback_percentage=gas_pct, ala_carte_orders=ala)
+    elif kind == "walk_in":
+        from backend.services.mess_charge_calc import walkin_meal_multiplier
+        mult = walkin_meal_multiplier(db)
+        food, unpriced, att, ala = compute_unbilled_mess_total(db, guest_id=cid, meal_multiplier=mult)
+        gas = compute_unbilled_gas_total(db, att, meal_multiplier=mult, fallback_percentage=gas_pct, ala_carte_orders=ala)
+    else:
+        food, unpriced, att, ala = compute_unbilled_mess_total(db, member_id=cid)
+        gas = compute_unbilled_gas_total(db, [], fallback_percentage=gas_pct, ala_carte_orders=ala)
+    food = round(food, 2)
+    misc = misc_charge(db, food)
+    return {"food": food, "gas": round(gas, 2), "misc": misc, "total": round(food + gas + misc, 2),
+            "unpriced": unpriced, "meals_count": len(att), "special_count": len(ala),
+            "gas_percentage": gas_pct, "misc_percentage": misc_percentage(db)}
+
+
+def _open_counts(db: Session) -> dict:
+    """{(kind, id): (pending, done_today)} for every customer with special
+    orders - one query instead of one per customer row."""
+    today_start = datetime.combine(date.today(), datetime.min.time())
+    rows = db.query(KitchenOrder).filter(
+        KitchenOrder.is_ala_carte == True,
+        or_(KitchenOrder.status.in_(["pending", "cooking", "late", "prepared"]),
+            (KitchenOrder.status == "served") & (KitchenOrder.created_at >= today_start)),
+    ).all()
+    out: dict = {}
+    for o in rows:
+        key = ("room", o.booking_id) if o.booking_id else ("walk_in", o.guest_id) if o.guest_id else ("member", o.member_id)
+        p, d = out.get(key, (0, 0))
+        if o.status == "served":
+            d += 1
+        else:
+            p += 1
+        out[key] = (p, d)
+    return out
+
+
+@router.get("/desk/customers")
+async def desk_customers(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Everyone the kitchen can take an order for right now: checked-in room
+    guests (departing ones flagged), walk-ins with an open food tab, and
+    active members - each with pending / done-today counts and whether the
+    kitchen has already sent their bill to the Clerk."""
+    if not check_permission(current_user, "kitchen", "view"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    today = date.today()
+    counts = _open_counts(db)
+    out = []
+
+    hra_member_by_booking = {}
+    for b in db.query(Booking).filter(Booking.status == "checked_in").all():
+        if b.nature_of_duty == "hra" and b.member_id:
+            hra_member_by_booking[b.member_id] = b.room.room_number if b.room else None
+            continue
+        p, d = counts.get(("room", b.id), (0, 0))
+        out.append({
+            "kind": "room", "id": b.id, "name": b.guest_name, "rank": b.rank,
+            "sub": f"Room {b.room.room_number}" if b.room else "Room guest",
+            "checking_out": b.check_out <= today, "overdue": b.check_out < today,
+            "pending": p, "done_today": d,
+            "sent_at": b.kitchen_finalized_at,
+        })
+
+    checked_in_guest_ids = {b.guest_id for b in db.query(Booking).filter(Booking.status == "checked_in", Booking.guest_id.isnot(None)).all()}
+    walkin_ids = {gid for (gid,) in db.query(KitchenOrder.guest_id).filter(
+        KitchenOrder.guest_id.isnot(None), KitchenOrder.invoiced_at.is_(None), KitchenOrder.status != "cancelled").all()}
+    walkin_ids |= {gid for (gid,) in db.query(MealAttendance.guest_id).filter(
+        MealAttendance.guest_id.isnot(None), MealAttendance.invoiced_at.is_(None)).all()}
+    # walk-ins registered at the desk today, even before their first order
+    walkin_ids |= {g.id for g in db.query(Guest).filter(Guest.created_at >= datetime.combine(today, datetime.min.time())).all()
+                   if not db.query(Booking).filter(Booking.guest_id == g.id).first()}
+    walkin_ids -= checked_in_guest_ids
+    for g in db.query(Guest).filter(Guest.id.in_(walkin_ids or [0])).all():
+        p, d = counts.get(("walk_in", g.id), (0, 0))
+        h = _latest_handoff(db, "walk_in", g.id)
+        out.append({"kind": "walk_in", "id": g.id, "name": g.full_name, "rank": None, "sub": g.phone or "Walk-in",
+                    "checking_out": False, "overdue": False, "pending": p, "done_today": d,
+                    "sent_at": h.sent_at if h else None})
+
+    for m in db.query(Member).filter(Member.status == MemberStatus.ACTIVE).all():
+        p, d = counts.get(("member", m.id), (0, 0))
+        h = _latest_handoff(db, "member", m.id, today.month, today.year)
+        room = hra_member_by_booking.get(m.id)
+        out.append({"kind": "member", "id": m.id, "name": m.full_name, "rank": m.rank,
+                    "sub": f"{m.service_number}{f' · Room {room}' if room else ''}",
+                    "checking_out": False, "overdue": False, "pending": p, "done_today": d,
+                    "sent_at": h.sent_at if h else None})
+
+    order = {"room": 0, "walk_in": 1, "member": 2}
+    out.sort(key=lambda r: (not r["checking_out"], -r["pending"], order[r["kind"]], (r["name"] or "").lower()))
+    return out
+
+
+@router.get("/desk/{kind}/{cid}")
+async def desk_customer(kind: str, cid: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """One customer's kitchen view: their orders (open first, then today's
+    and anything not yet billed), running food/gas/misc, checkout status and
+    whether their bill has gone to the Clerk."""
+    if not check_permission(current_user, "kitchen", "view"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    today = date.today()
+    info = {"kind": kind, "id": cid}
+    if kind == "room":
+        b = db.query(Booking).filter(Booking.id == cid).first()
+        if not b:
+            raise HTTPException(status_code=404, detail="Booking not found")
+        info.update(name=b.guest_name, rank=b.rank, sub=f"Room {b.room.room_number}" if b.room else "Room guest",
+                    check_out=b.check_out, checking_out=b.check_out <= today and b.status.value == "checked_in",
+                    checked_out=b.status.value == "checked_out",
+                    booking_finalized=bool(b.booking_finalized_at))
+    elif kind == "walk_in":
+        g = db.query(Guest).filter(Guest.id == cid).first()
+        if not g:
+            raise HTTPException(status_code=404, detail="Guest not found")
+        info.update(name=g.full_name, rank=None, sub=g.phone or "Walk-in", checking_out=False)
+    elif kind == "member":
+        m = db.query(Member).filter(Member.id == cid).first()
+        if not m:
+            raise HTTPException(status_code=404, detail="Member not found")
+        info.update(name=m.full_name, rank=m.rank, sub=m.service_number, checking_out=False)
+    else:
+        raise HTTPException(status_code=400, detail="Unknown customer type")
+
+    recent = datetime.combine(today - timedelta(days=2), datetime.min.time())
+    orders = db.query(KitchenOrder).filter(
+        KitchenOrder.is_ala_carte == True, _customer_filter(kind, cid),
+        or_(KitchenOrder.invoiced_at.is_(None), KitchenOrder.created_at >= recent),
+    ).order_by(KitchenOrder.created_at.desc()).limit(100).all()
+    h = _latest_handoff(db, kind, cid, today.month, today.year) if kind == "member" else _latest_handoff(db, kind, cid)
+    if kind == "room":
+        b = db.query(Booking).filter(Booking.id == cid).first()
+        sent_at = b.kitchen_finalized_at
+    else:
+        sent_at = h.sent_at if h else None
+    return {"customer": info, "orders": [_desk_order_out(db, o) for o in orders],
+            "charges": _food_charges(db, kind, cid), "sent_at": sent_at,
+            "sent_by": None if not h else h.sent_by}
+
+
+@router.post("/walk-ins")
+async def create_walk_in(data: WalkInCreate, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Register a walk-in diner straight from the order desk (no room). Re-
+    uses an existing Guest with the same phone number."""
+    if not check_permission(current_user, "kitchen", "create"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    phone = (data.phone or "").strip() or None
+    g = db.query(Guest).filter(Guest.phone == phone).first() if phone else None
+    if not g:
+        g = Guest(full_name=data.full_name.strip(), phone=phone)
+        db.add(g)
+        db.commit()
+        db.refresh(g)
+        log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "guests", g.id, after_state=serialize_model(g), ip_address=request.client.host)
+    return {"kind": "walk_in", "id": g.id, "name": g.full_name, "sub": g.phone or "Walk-in"}
+
+
+@router.post("/desk/{kind}/{cid}/send-to-clerk")
+async def send_to_clerk(kind: str, cid: int, data: KitchenHandoffCreate, request: Request,
+                        db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """The kitchen's "this customer's food bill is final" - for a room
+    guest it's the same sign-off as the departures Finalize (stamps the
+    booking, which the Clerk's checkout screen shows); for a walk-in or a
+    member (one billing month) it's recorded as a handoff. Every send alerts
+    the Clerk. Orders still open block it - finish or cancel them first."""
     if not check_permission(current_user, "kitchen", "edit"):
         raise HTTPException(status_code=403, detail="Permission denied")
-    booking = db.query(Booking).filter(Booking.id == booking_id).first()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    if booking.status.value != "checked_in":
-        raise HTTPException(status_code=400, detail="Only a checked-in guest can be finalized for checkout")
+    open_orders = db.query(KitchenOrder).filter(
+        KitchenOrder.is_ala_carte == True, _customer_filter(kind, cid),
+        KitchenOrder.status.in_(["pending", "cooking", "late", "prepared"]),
+    ).count()
+    if open_orders:
+        raise HTTPException(status_code=400, detail=f"{open_orders} order(s) still open - mark them served or cancel them before sending the bill")
 
-    before = serialize_model(booking)
-    booking.kitchen_finalized_at = datetime.utcnow()
-    booking.kitchen_finalized_by = current_user.id
+    charges = _food_charges(db, kind, cid)
+    today = date.today()
+    handoff = KitchenBillHandoff(food_total=charges["food"], gas_total=charges["gas"], misc_total=charges["misc"],
+                                 note=(data.note or "").strip() or None, sent_by=current_user.id)
+    if kind == "room":
+        b = db.query(Booking).filter(Booking.id == cid).first()
+        if not b or b.status.value != "checked_in":
+            raise HTTPException(status_code=400, detail="Only a checked-in guest's bill can be sent")
+        b.kitchen_finalized_at = datetime.utcnow()
+        b.kitchen_finalized_by = current_user.id
+        handoff.booking_id = cid
+        who = f"{b.guest_name} (Room {b.room.room_number if b.room else '-'})"
+    elif kind == "walk_in":
+        g = db.query(Guest).filter(Guest.id == cid).first()
+        if not g:
+            raise HTTPException(status_code=404, detail="Guest not found")
+        handoff.guest_id = cid
+        who = f"{g.full_name} (walk-in)"
+    elif kind == "member":
+        m = db.query(Member).filter(Member.id == cid).first()
+        if not m:
+            raise HTTPException(status_code=404, detail="Member not found")
+        handoff.member_id, handoff.month, handoff.year = cid, data.month or today.month, data.year or today.year
+        who = f"{m.rank} {m.full_name} ({date(handoff.year, handoff.month, 1):%B %Y})"
+    else:
+        raise HTTPException(status_code=400, detail="Unknown customer type")
+    db.add(handoff)
     db.commit()
-    db.refresh(booking)
-
-    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "bookings", booking.id,
-              before_state=before, after_state=serialize_model(booking), ip_address=request.client.host)
+    db.refresh(handoff)
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "kitchen_bill_handoffs", handoff.id,
+              after_state=serialize_model(handoff), ip_address=request.client.host)
     create_alert(
-        db, f"Mess charges finalized: {booking.guest_name}",
-        f"{current_user.full_name} confirmed {booking.guest_name}'s (Room {booking.room.room_number if booking.room else '-'}) "
-        f"mess/gas charges are final - ready to check out.",
-        AlertSeverity.LOW, "kitchen", "booking", booking.id,
+        db, f"Kitchen bill ready: {who}",
+        f"{current_user.full_name} sent {who}'s food bill to the Clerk - food Rs {charges['food']:,.0f}, "
+        f"gas Rs {charges['gas']:,.0f}, misc Rs {charges['misc']:,.0f}." + (f" Note: {handoff.note}" if handoff.note else ""),
+        AlertSeverity.LOW, "kitchen", {"room": "booking", "walk_in": "guest", "member": "member"}[kind], cid,
     )
-    return {"kitchen_finalized_at": booking.kitchen_finalized_at, "kitchen_finalized_by_name": current_user.full_name}
+    return {"sent_at": handoff.sent_at, "charges": charges}
+
+
+@router.put("/menu/{item_id}/cooked")
+async def set_menu_item_cooked(item_id: int, data: MenuCookedUpdate, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Whether a dish is cooked (gas is charged on cooked food only). Not a
+    price change, so it doesn't go through the Manager's menu approval."""
+    if not check_permission(current_user, "kitchen", "edit"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    item = db.query(MenuItem).filter(MenuItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Menu item not found")
+    before = serialize_model(item)
+    item.is_cooked = data.is_cooked
+    db.commit()
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "menu_items", item.id, before_state=before, after_state=serialize_model(item), ip_address=request.client.host)
+    return {"id": item.id, "is_cooked": item.is_cooked}
+
+
+@router.get("/misc-rate")
+async def get_misc_rate(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    return {"percentage": misc_percentage(db), "gas_percentage": _gas_percentage(db)}
+
+
+@router.put("/misc-rate")
+async def set_misc_rate(data: MiscRateUpdate, request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    if not check_permission(current_user, "mess_rates", "edit"):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    row = db.query(SystemSetting).filter(SystemSetting.key == "mess_misc_charge_percentage").first()
+    old = row.value if row else None
+    if not row:
+        row = SystemSetting(key="mess_misc_charge_percentage", description="Miscellaneous charge, % of all food")
+        db.add(row)
+    row.value = str(data.percentage)
+    row.updated_by = current_user.id
+    db.commit()
+    log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "system_settings", row.id,
+              before_state={"mess_misc_charge_percentage": old}, after_state={"mess_misc_charge_percentage": row.value}, ip_address=request.client.host)
+    return {"percentage": data.percentage}

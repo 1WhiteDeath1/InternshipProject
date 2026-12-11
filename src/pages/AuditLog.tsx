@@ -7,6 +7,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { ClipboardList, Download, RefreshCw } from 'lucide-react';
+import { useAuth } from '@/contexts/useAuth';
+import { hasPermission } from '@/contexts/auth-context';
 
 interface AuditEntry {
   id: number;
@@ -21,6 +23,10 @@ interface AuditEntry {
 }
 
 export default function AuditLogPage() {
+  const { user } = useAuth();
+  // The download goes through Import / Export, a separate permission from
+  // reading the log itself.
+  const canExport = hasPermission(user, 'import_export', 'view');
   const [logs, setLogs] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -70,7 +76,7 @@ export default function AuditLogPage() {
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2"><ClipboardList size={24} /> Audit Log</h1>
         <div className="flex gap-2">
           <Button variant="outline" onClick={fetchLogs}><RefreshCw size={16} className="mr-1" /> Refresh</Button>
-          <Button variant="outline" onClick={handleExport}><Download size={16} className="mr-1" /> Export</Button>
+          {canExport && <Button variant="outline" onClick={handleExport}><Download size={16} className="mr-1" /> Export</Button>}
         </div>
       </div>
 

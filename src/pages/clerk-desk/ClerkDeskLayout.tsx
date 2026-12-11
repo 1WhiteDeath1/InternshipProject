@@ -3,7 +3,8 @@ import { NavLink, Outlet } from 'react-router-dom';
 import api from '@/lib/api';
 import { toast } from 'sonner';
 import { LayoutGrid, DoorOpen, LogOut, UtensilsCrossed, IdCard, CalendarDays } from 'lucide-react';
-import type { ClerkDeskContext, DeskFeed, MemberBill } from './context';
+import { groupUnsettled, type ClerkDeskContext, type DeskFeed, type MemberBill } from './context';
+import { isEventDueForBilling, localToday } from '@/lib/events';
 
 // The Clerk Desk is split into purpose-built pages by bill type. This layout
 // fetches the feeds once and shares them (via Outlet context) with the four
@@ -26,6 +27,7 @@ export default function ClerkDeskLayout() {
   const [desk, setDesk] = useState<DeskFeed>(EMPTY_FEED);
   const [messOnly, setMessOnly] = useState<DeskFeed>(EMPTY_FEED);
   const [memberBills, setMemberBills] = useState<MemberBill[]>([]);
+  const [eventsDue, setEventsDue] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -39,6 +41,11 @@ export default function ClerkDeskLayout() {
       setMessOnly(messRes.data);
       setMemberBills(billsRes.data.items || []);
     } catch { toast.error('Failed to load Clerk Desk'); }
+    // Events badge: its own request, so a failure here never blanks the desk.
+    api.get('/events').then(res => {
+      const today = localToday();
+      setEventsDue((res.data.items || []).filter((e: { status: string; event_date: string; invoice_id: number | null }) => isEventDueForBilling(e, today)).length);
+    }).catch(() => setEventsDue(0));
   }, []);
 
   useEffect(() => {
@@ -50,16 +57,19 @@ export default function ClerkDeskLayout() {
   // Per-tab count badges give the clerk an at-a-glance sense of where work is.
   // Members' badge is drafts only - freshly generated bills nobody has looked
   // at yet - not the whole unpaid book, so it reads as "new" rather than
-  // "always non-zero".
+  // "always non-zero". Checkout and Mess-Only count people (a guest's room +
+  // mess bills are one row), matching the rows on those tabs and the
+  // dashboard's Bills to settle tile.
   const liveCount = desk.items.filter(g => g.status === 'checked_in').length;
-  const checkoutCount = desk.unsettled_invoices.length;
-  const messCount = messOnly.items.length + messOnly.unsettled_invoices.length;
+  const checkoutCount = groupUnsettled(desk.unsettled_invoices).length;
+  const messCount = messOnly.items.length + groupUnsettled(messOnly.unsettled_invoices).length;
   const memberCount = memberBills.filter(b => b.status === 'draft').length;
   const counts: Record<string, number> = {
     '/clerk-desk/live': liveCount,
     '/clerk-desk/checkout': checkoutCount,
     '/clerk-desk/mess-only': messCount,
     '/clerk-desk/members': memberCount,
+    '/clerk-desk/events': eventsDue,
   };
 
   return (
@@ -78,7 +88,7 @@ export default function ClerkDeskLayout() {
                 ? 'border-blue-600 text-blue-600 dark:text-blue-400'
                 : 'border-transparent text-muted-foreground hover:text-foreground dark:hover:text-gray-200'}`}>
               <Icon size={16} /> {tab.label}
-              {count ? <span className="ml-0.5 rounded-full bg-muted text-foreground text-[11px] font-semibold px-1.5 min-w-5 text-center">{count}</span> : null}
+              {count ? <span className="ml-0.5 rounded-full bg-muted text-foreground text-xs font-semibold px-1.5 min-w-5 text-center">{count}</span> : null}
             </NavLink>
           );
         })}

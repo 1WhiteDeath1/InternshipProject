@@ -11,7 +11,17 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import { Plus, Shield } from 'lucide-react';
 
-const MODULES = ['inventory', 'procurement', 'bookings', 'billing', 'security', 'users', 'reports'];
+// Every permission module the backend checks (backend/migrations/access.py),
+// grouped like the sidebar. A custom role can only be given what's listed
+// here, so a module missing from this list can never be granted from the UI.
+const MODULE_GROUPS: { group: string; modules: [string, string][] }[] = [
+  { group: 'Front Desk & Billing', modules: [['clerk_desk', 'Clerk Desk'], ['billing', 'Customer Billing'], ['mess_billing', 'Member mess bills'], ['accounts_overview', 'Customer accounts (read-only)'], ['data_exports', 'Data Export']] },
+  { group: 'Kitchen & Stock', modules: [['kitchen', 'Kitchen'], ['menu', 'Menu & prices'], ['mess_rates', 'Mess / gas rates'], ['attendance', 'Meal attendance'], ['inventory', 'Inventory'], ['procurement', 'Procurement'], ['stores_overview', 'Stores (read-only)']] },
+  { group: 'Bookings & Roster', modules: [['bookings', 'Bookings'], ['rooms_overview', 'Rooms (read-only)'], ['members', 'Members'], ['guests', 'Guests'], ['attendants', 'Attendants']] },
+  { group: 'Operations', modules: [['events', 'Events'], ['security', 'Security'], ['directives', 'Directives'], ['alerts', 'Alerts']] },
+  { group: 'Policy & Analysis', modules: [['tariffs', 'Tariffs'], ['womens_bloc_rates', "Women's Bloc rates"], ['reports', 'Reports'], ['dashboards', 'Dashboard templates']] },
+  { group: 'Administration', modules: [['users', 'Users'], ['roles', 'Roles'], ['audit', 'Audit log'], ['settings', 'Settings'], ['features', 'Features'], ['backup', 'Backup'], ['branding', 'Branding'], ['import_export', 'Import / Export']] },
+];
 const ACTIONS = ['view', 'create', 'edit', 'approve'];
 
 interface Permission {
@@ -73,14 +83,19 @@ export default function Roles() {
               {!form.is_supervisor && (
                 <div className="border rounded-lg p-4 space-y-3">
                   <p className="font-medium">Permissions</p>
-                  {MODULES.map(mod => (
-                    <div key={mod} className="flex items-center gap-4">
-                      <span className="w-32 text-sm font-medium capitalize">{mod}</span>
-                      {ACTIONS.map(action => (
-                        <label key={action} className="flex items-center gap-1.5 text-sm cursor-pointer">
-                          <Checkbox checked={hasPerm(mod, action)} onCheckedChange={() => togglePerm(mod, action)} />
-                          <span className="capitalize">{action}</span>
-                        </label>
+                  {MODULE_GROUPS.map(g => (
+                    <div key={g.group} className="space-y-2">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground pt-1">{g.group}</p>
+                      {g.modules.map(([mod, label]) => (
+                        <div key={mod} className="flex items-center gap-4">
+                          <span className="w-52 text-sm font-medium">{label}</span>
+                          {ACTIONS.map(action => (
+                            <label key={action} className="flex items-center gap-1.5 text-sm cursor-pointer">
+                              <Checkbox checked={hasPerm(mod, action)} onCheckedChange={() => togglePerm(mod, action)} />
+                              <span className="capitalize">{action}</span>
+                            </label>
+                          ))}
+                        </div>
                       ))}
                     </div>
                   ))}

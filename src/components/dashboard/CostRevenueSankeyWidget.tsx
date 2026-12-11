@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '@/lib/api';
+import { useWidgetData } from '@/components/dashboard/board/dataCache';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -11,6 +12,9 @@ import { formatCurrency } from '@/lib/currency';
 interface FlowData {
   room_revenue: number; mess_revenue: number; other_revenue: number;
   procurement_cost: number; waste_cost: number; total_revenue: number; profit: number;
+  // Hotel expenses the Clerk logs (gas, electricity, repairs...) and the
+  // members' monthly bills folded into Room/Mess revenue - see services/income.py.
+  expenses_cost?: number; member_revenue?: number;
 }
 
 const RANGES = [
@@ -58,7 +62,7 @@ function buildFlow(data: FlowData) {
   const links: { source: number; target: number; value: number }[] = [];
   const idx: Record<string, number> = {};
   const add = (name: string, color: string, amount: number) => { idx[name] = nodes.length; nodes.push({ name, color, amount }); return idx[name]; };
-  const totalCost = data.procurement_cost + data.waste_cost;
+  const totalCost = data.procurement_cost + data.waste_cost + (data.expenses_cost ?? 0);
   const scale = Math.max(data.total_revenue, totalCost, Math.abs(data.profit), 1);
   const floor = (v: number) => Math.max(v, scale * 0.05, 1);
 
@@ -83,6 +87,10 @@ function buildFlow(data: FlowData) {
   if (data.waste_cost > 0.01) {
     const i = add('Waste Cost', '#F59E0B', data.waste_cost);
     links.push({ source: totalIdx, target: i, value: floor(data.waste_cost) });
+  }
+  if ((data.expenses_cost ?? 0) > 0.01) {
+    const i = add('Hotel Expenses', '#475569', data.expenses_cost ?? 0);
+    links.push({ source: totalIdx, target: i, value: floor(data.expenses_cost ?? 0) });
   }
   const isLoss = data.profit < 0;
   const profitIdx = add(isLoss ? 'Loss' : 'Profit', isLoss ? '#B91C1C' : '#059669', Math.abs(data.profit));
@@ -160,10 +168,11 @@ function SankeyDetailDialog({ open, onClose }: { open: boolean; onClose: () => v
                   <div className="rounded-lg border p-3">
                     <p className="text-xs text-muted-foreground">Total Revenue</p>
                     <p className="text-lg font-bold font-mono text-blue-600">{formatCurrency(data.total_revenue)}</p>
+                    {(data.member_revenue ?? 0) > 0 && <p className="text-[11px] text-muted-foreground">incl. {formatCurrency(data.member_revenue ?? 0)} member bills</p>}
                   </div>
                   <div className="rounded-lg border p-3">
                     <p className="text-xs text-muted-foreground">Total Cost</p>
-                    <p className="text-lg font-bold font-mono text-red-600">{formatCurrency(data.procurement_cost + data.waste_cost)}</p>
+                    <p className="text-lg font-bold font-mono text-red-600">{formatCurrency(data.procurement_cost + data.waste_cost + (data.expenses_cost ?? 0))}</p>
                   </div>
                   <div className="rounded-lg border p-3">
                     <p className="text-xs text-muted-foreground">{data.profit < 0 ? 'Loss' : 'Profit'}</p>
@@ -175,7 +184,7 @@ function SankeyDetailDialog({ open, onClose }: { open: boolean; onClose: () => v
                     broken out, which the diagram shows as bands but never
                     quantifies next to its own label. */}
                 {bucket === 'lg' && (
-                  <div className="grid grid-cols-2 gap-3 text-center">
+                  <div className="grid grid-cols-3 gap-3 text-center">
                     <div className="rounded-lg border p-3">
                       <p className="text-xs text-muted-foreground">Procurement</p>
                       <p className="text-base font-bold font-mono">{formatCurrency(data.procurement_cost)}</p>
@@ -183,6 +192,10 @@ function SankeyDetailDialog({ open, onClose }: { open: boolean; onClose: () => v
                     <div className="rounded-lg border p-3">
                       <p className="text-xs text-muted-foreground">Waste</p>
                       <p className="text-base font-bold font-mono">{formatCurrency(data.waste_cost)}</p>
+                    </div>
+                    <div className="rounded-lg border p-3">
+                      <p className="text-xs text-muted-foreground">Hotel expenses</p>
+                      <p className="text-base font-bold font-mono">{formatCurrency(data.expenses_cost ?? 0)}</p>
                     </div>
                   </div>
                 )}
@@ -195,18 +208,18 @@ function SankeyDetailDialog({ open, onClose }: { open: boolean; onClose: () => v
   );
 }
 
-export default function CostRevenueSankeyWidget() {
-  const [data, setData] = useState<FlowData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailOpen, setDetailOpen] = useState(false);
+const fetchCostRevenueSankey = (signal: AbortSignal) => api.get('/reports/cost-revenue-flow', { params: { days: 30 }, signal }).then(r => r.data as FlowData);
 
-  useEffect(() => {
-    queueMicrotask(async () => {
-      try { const res = await api.get('/reports/cost-revenue-flow?days=30'); setData(res.data); }
-      catch { toast.error('Failed to load cost/revenue flow'); }
-      finally { setLoading(false); }
-    });
-  }, []);
+export default function CostRevenueSankeyWidget() {
+  // Through the dashboard's shared cache: re-mounting (e.g. leaving edit
+  // mode) reuses fresh data, and the board's once-a-minute refresh reaches it.
+  const q = useWidgetData<FlowData>('cost-flow:30', fetchCostRevenueSankey, { ttl: 120_000 });
+  const data = q.data ?? null;
+  const loading = q.loading;
+  const [detailOpen, setDetailOpen] = useState(false);
+  // Toast only when nothing could be shown; a failed background refresh keeps
+  // the last good figures on screen without nagging every minute.
+  useEffect(() => { if (q.error && q.data === undefined) toast.error('Failed to load cost/revenue flow'); }, [q.error, q.data]);
 
   // Compact preview: full node color and short (name-only, no amounts) labels
   // so the flow reads at a glance - real numbers stay one tap away in the

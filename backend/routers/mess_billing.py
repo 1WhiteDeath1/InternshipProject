@@ -21,17 +21,17 @@ from backend.audit import log_audit, serialize_model, AuditAction
 from backend.logging_config import get_logger
 from backend.alerts import create_alert
 from backend.services.mess_billing_calc import get_man_days, get_setting_float, get_setting_str
-from backend.services.mess_charge_calc import get_member_gas_total
+from backend.services.mess_charge_calc import get_member_gas_total, gas_percentage, misc_charge, order_unit_price
 from backend.services.room_pricing import get_hra_rank_rate, get_hra_utility_rate, get_womens_bloc_rank_rate
 from backend.services.master_bill import assemble_rows, MASTER_BILL_PRESET_HEADS
+from backend.services.ledger import ag_branch_fee
 
 
 def _gas_percentage(db: Session) -> float:
     # Duplicated from billing.py's helper of the same name - both are tiny
     # and this keeps the guest-billing and mess-billing domains decoupled,
     # matching _invoice_qr_svg's existing duplication below.
-    row = db.query(GasChargeRate).first()
-    return float(row.percentage) if row else 0.0
+    return gas_percentage(db)  # policy lives in services/mess_charge_calc.py
 
 
 PAYMENT_METHOD_ONLINE = "Online/AG Branch"
@@ -74,14 +74,65 @@ def _prior_outstanding_for_member(db: Session, member_id: int) -> float:
     prior = db.query(MessBill).filter(MessBill.member_id == member_id).all()
     total = 0.0
     for bill in prior:
-        payable = float(bill.total_amount or 0) + float(bill.last_debit_balance or 0)
+        payable = float(bill.total_amount or 0)  # last_debit_balance is display-only (see billing._invoice_net_owed)
         owed = payable - float(bill.amount_paid or 0)
         if owed > 0:
             total += owed
     return round(total, 2)
 
+def recompute_mess_bill_total(db: Session, bill: MessBill) -> None:
+    """The one formula for a member bill's payable total: dining - discount
+    + stay + extras + a la carte + gas + every ad-hoc MessBillCharge.
+    Ad-hoc charges (Masjid, Band Fund...) used to print on the bill but were
+    never added to total_amount, so payment status and balances ignored
+    them; every mutation now recomputes through here. Re-derives payment
+    status too, since the total can move under money already paid."""
+    db.flush()
+    charges = db.query(func.coalesce(func.sum(MessBillCharge.amount), 0)).filter(MessBillCharge.mess_bill_id == bill.id).scalar() or 0
+    bill.total_amount = (
+        float(bill.base_menu_amount or 0) - float(bill.discount_amount or 0)
+        + float(bill.stay_amount or 0) + float(bill.extra_meals_amount or 0)
+        + float(bill.ala_carte_amount or 0) + float(bill.gas_amount or 0)
+        + float(bill.misc_amount or 0) + float(charges)
+    )
+    paid = float(bill.amount_paid or 0)
+    if bill.status != MessBillStatus.DRAFT:
+        if paid >= float(bill.total_amount) - 0.01 and paid > 0:
+            bill.status = MessBillStatus.PAID
+        elif paid > 0.01:
+            bill.status = MessBillStatus.PARTIALLY_PAID
+        elif bill.status in (MessBillStatus.PAID, MessBillStatus.PARTIALLY_PAID):
+            bill.status = MessBillStatus.ISSUED
+
+
 logger = get_logger("app")
-router = APIRouter(dependencies=[Depends(PermissionChecker("mess_billing", "view"))])
+# Read-only routes the Manager's accounts_overview:view may also use (a
+# member's monthly bills on their own page, and reprinting an old payment's
+# receipt from their account). Everything else on this router - and every
+# write - still needs mess_billing:view as the floor.
+# Matched on the route's own path template (not the URL), so an id in the
+# URL can never make some other route look like one of these.
+_ACCOUNTS_OVERVIEW_READS = ("/bills", "/payments/{payment_id}/receipt-data")
+
+
+def _is_accounts_overview_read(request: Request) -> bool:
+    if request.method != "GET":
+        return False
+    path = getattr(request.scope.get("route"), "path", "") or ""
+    # The route's template may or may not carry the /api/mess-billing mount
+    # prefix depending on the FastAPI version - accept both forms.
+    return any(path == p or path == "/api/mess-billing" + p for p in _ACCOUNTS_OVERVIEW_READS)
+
+
+def _mess_billing_gate(request: Request, user=Depends(get_current_user)):
+    if check_permission(user, "mess_billing", "view"):
+        return user
+    if _is_accounts_overview_read(request) and check_permission(user, "accounts_overview", "view"):
+        return user
+    raise HTTPException(status_code=403, detail="Permission denied")
+
+
+router = APIRouter(dependencies=[Depends(_mess_billing_gate)])
 
 
 @router.get("/bills")
@@ -137,7 +188,8 @@ async def outstanding_bills_summary(db: Session = Depends(get_db), current_user=
     The total is what's actually still owed - total + carried-forward balance
     - already paid - matching how record_mess_bill_payment computes payable,
     rather than the gross bill amount."""
-    owed = MessBill.total_amount + func.coalesce(MessBill.last_debit_balance, 0) - func.coalesce(MessBill.amount_paid, 0)
+    # Each bill's own balance only - last_debit_balance repeats older bills' debt.
+    owed = MessBill.total_amount - func.coalesce(MessBill.amount_paid, 0)
     rows = db.query(
         MessBill.status, func.count(MessBill.id), func.coalesce(func.sum(owed), 0),
     ).group_by(MessBill.status).all()
@@ -382,11 +434,14 @@ async def generate_bills(month: int = Query(..., ge=1, le=12), year: int = Query
             KitchenOrder.status == "served", KitchenOrder.invoiced_at.is_(None),
             KitchenOrder.created_at >= period_start_dt, KitchenOrder.created_at <= period_end_dt,
         ).all()
-        ala_carte_amount = float(sum((o.menu_item.price if o.menu_item else 0) * o.quantity_ordered for o in ala_carte_orders))
-        gas_amount = get_member_gas_total(db, member.id, month, year, fallback_percentage=fallback_gas_percentage)
+        ala_carte_amount = float(sum(order_unit_price(o) * o.quantity_ordered for o in ala_carte_orders))
+        gas_amount = get_member_gas_total(db, member.id, month, year, fallback_percentage=fallback_gas_percentage,
+                                          ala_carte_orders=ala_carte_orders)
+        # 5% (setting) of all the period's food: messing + guest meals + special orders.
+        misc_amount = misc_charge(db, base_menu_amount + extra_meals_amount + ala_carte_amount)
         discount_rate = float(member.custom_discount_rate) if member.custom_discount_rate and member.custom_discount_rate > 0 else default_discount_rate
         discount_amount = base_menu_amount * discount_rate / 100
-        total_amount = base_menu_amount - discount_amount + stay_amount + extra_meals_amount + ala_carte_amount + gas_amount
+        total_amount = base_menu_amount - discount_amount + stay_amount + extra_meals_amount + ala_carte_amount + gas_amount + misc_amount
 
         if existing:
             bill = existing
@@ -402,9 +457,12 @@ async def generate_bills(month: int = Query(..., ge=1, le=12), year: int = Query
         bill.extra_meals_amount = extra_meals_amount
         bill.ala_carte_amount = ala_carte_amount
         bill.gas_amount = gas_amount
+        bill.misc_amount = misc_amount
         bill.applied_discount_rate = discount_rate
         bill.discount_amount = discount_amount
         bill.total_amount = total_amount
+        if bill.id:
+            recompute_mess_bill_total(db, bill)  # keeps already-logged ad-hoc charges in the total
         bill.generated_at = datetime.utcnow()
         bill.generated_by = current_user.id
         for o in ala_carte_orders:
@@ -473,6 +531,14 @@ async def mark_bill_paid(bill_id: int, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=400, detail="Only an issued bill can be marked paid")
 
     before = serialize_model(bill)
+    # Record the money as a real payment row so the member's payment history
+    # (Customer Billing statement, receipts, collections) isn't left with a
+    # "paid" bill and no trace of how it was paid.
+    balance = round(float(bill.total_amount or 0) - float(bill.amount_paid or 0), 2)
+    if balance > 0:
+        db.add(MessBillPayment(mess_bill_id=bill.id, amount=balance, method="Cash Deposit",
+                               notes="Marked paid in full", received_by=current_user.id))
+        bill.amount_paid = float(bill.amount_paid or 0) + balance
     bill.status = MessBillStatus.PAID
     db.commit()
     db.refresh(bill)
@@ -508,14 +574,7 @@ async def apply_discount(bill_id: int, data: DiscountApplyRequest, request: Requ
     # Mirror the total formula in generate_bills exactly - every additive
     # component must be here, or applying a discount silently erases it. The a
     # la carte charges in particular were being dropped from the recomputed total.
-    bill.total_amount = (
-        pre_discount_menu
-        - float(bill.discount_amount)
-        + float(bill.stay_amount or 0)
-        + float(bill.extra_meals_amount or 0)
-        + float(bill.ala_carte_amount or 0)
-        + float(bill.gas_amount or 0)
-    )
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(bill)
 
@@ -571,6 +630,7 @@ async def add_mess_bill_charge(bill_id: int, data: MessBillChargeCreate, request
 
     charge = MessBillCharge(mess_bill_id=bill_id, head=data.head.strip(), amount=data.amount, reason=data.reason.strip(), created_by=current_user.id)
     db.add(charge)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(charge)
     log_audit(db, current_user.id, current_user.full_name, AuditAction.CREATE, "mess_bill_charges", charge.id, after_state=serialize_model(charge), reason=charge.reason, ip_address=request.client.host)
@@ -587,7 +647,9 @@ async def delete_mess_bill_charge(charge_id: int, request: Request, db: Session 
     if charge.mess_bill.bill_made_at is not None:
         raise HTTPException(status_code=400, detail="This bill has been made - charges can no longer be removed here")
     before = serialize_model(charge)
+    bill = charge.mess_bill
     db.delete(charge)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     log_audit(db, current_user.id, current_user.full_name, AuditAction.SOFT_DELETE, "mess_bill_charges", charge_id, before_state=before, reason="Charge removed before Make Bill", ip_address=request.client.host)
     return {"message": "Charge removed"}
@@ -611,7 +673,7 @@ async def correct_mess_bill_charge(charge_id: int, data: MessBillChargeCorrectio
     old_amount = float(charge.amount)
     before = serialize_model(charge)
     charge.amount = data.new_amount
-    bill.total_amount = float(bill.total_amount) + (data.new_amount - old_amount)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(charge)
 
@@ -650,7 +712,7 @@ async def correct_mess_bill_field(bill_id: int, data: MessBillFieldCorrection, r
     old_amount = float(getattr(bill, data.field) or 0)
     before = serialize_model(bill)
     setattr(bill, data.field, data.new_amount)
-    bill.total_amount = float(bill.total_amount) + (data.new_amount - old_amount)
+    recompute_mess_bill_total(db, bill)
     db.commit()
     db.refresh(bill)
 
@@ -711,6 +773,11 @@ async def make_mess_bill(bill_id: int, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=404, detail="Bill not found")
     if bill.bill_made_at is None:
         bill.bill_made_at = datetime.utcnow()
+        # Making (locking) the bill is the point it's handed to the member,
+        # so a still-draft bill is issued here too - payment is taken right
+        # after printing, without a separate Issue step.
+        if bill.status == MessBillStatus.DRAFT:
+            bill.status = MessBillStatus.ISSUED
         db.commit()
         log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "mess_bills", bill.id, after_state={"bill_made_at": bill.bill_made_at.isoformat()}, ip_address=request.client.host)
     return {"bill_made_at": bill.bill_made_at}
@@ -789,10 +856,13 @@ async def record_mess_bill_payment(bill_id: int, data: MessBillPaymentCreate, re
         raise HTTPException(status_code=400, detail="Issue the bill before recording a payment")
 
     payment = MessBillPayment(mess_bill_id=bill_id, amount=data.amount, method=data.method,
-                               voucher_number=data.voucher_number, notes=data.notes, received_by=current_user.id)
+                               voucher_number=data.voucher_number, notes=data.notes, received_by=current_user.id,
+                               ag_branch_fee=ag_branch_fee(db, data.method, data.amount))
     db.add(payment)
     bill.amount_paid = float(bill.amount_paid or 0) + data.amount
-    payable = float(bill.total_amount) + float(bill.last_debit_balance or 0)
+    # This bill alone - last_debit_balance is the member's older bills,
+    # which stay open on their own rows (see billing._invoice_net_owed).
+    payable = float(bill.total_amount)
     if bill.amount_paid >= payable - 0.01:
         bill.status = MessBillStatus.PAID
     elif bill.amount_paid > 0.01:
@@ -808,7 +878,8 @@ async def mess_bill_payment_receipt_data(payment_id: int, db: Session = Depends(
     """Same physical receipt format as billing.py's guest-payment receipt
     (mess_identity, dotted-field layout) - see PaymentReceiptView, which
     accepts kind='mess_bill' to call this instead of the invoice one."""
-    if not (check_permission(current_user, "mess_billing", "view") or check_permission(current_user, "clerk_desk", "view")):
+    if not (check_permission(current_user, "mess_billing", "view") or check_permission(current_user, "clerk_desk", "view")
+            or check_permission(current_user, "accounts_overview", "view")):
         raise HTTPException(status_code=403, detail="Permission denied")
     payment = db.query(MessBillPayment).filter(MessBillPayment.id == payment_id).first()
     if not payment:

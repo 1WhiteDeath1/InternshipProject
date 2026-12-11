@@ -16,7 +16,7 @@ from backend.models.alerts import Alert
 from backend.models.inventory import (
     InventoryCategory, InventoryItem, StockBatch, StockMovement, WasteLog, CycleCount,
 )
-from backend.models.kitchen import MenuItem, MenuItemEditRequest, GasChargeRate, GasChargeRateHistory, MealGasCharge, KitchenOrder
+from backend.models.kitchen import MenuItem, MenuItemEditRequest, GasChargeRate, GasChargeRateHistory, MealGasCharge, KitchenOrder, KitchenBillHandoff, SPECIAL_ORDER_ITEM_NAME
 from backend.models.procurement import Vendor
 from backend.models.rooms import Room, Attendant, RoomPhoto, AttendantDutyLog
 from backend.models.rates import (
@@ -30,10 +30,16 @@ from backend.models.members import Member, MemberLeave
 from backend.models.attendance import MealAttendance
 from backend.models.mess_billing import MessBill, GuestMealCharge, MessBillCharge, MessBillPayment
 from backend.models.expenses import Expense
-from backend.models.events import Event, EventMenuItem
+from backend.models.events import Event, EventMenuItem, EventSetMenu, EventSetMenuItem
 from backend.models.directives import Directive
+from backend.models.accounts import PaymentReceipt, CustomerCredit, BillTemplate
+from backend.models.dashboards import DashboardLayout, DashboardTemplate, DashboardRoleDefault
+from backend.models.data_exports import ExportTemplate, ExportRequest, ExportRun
 
 __all__ = [
+    "KitchenBillHandoff", "SPECIAL_ORDER_ITEM_NAME",
+    "PaymentReceipt", "CustomerCredit", "BillTemplate",
+    "DashboardLayout", "DashboardTemplate", "DashboardRoleDefault", "ExportTemplate", "ExportRequest", "ExportRun",
     "UserStatus", "BookingStatus", "RoomStatus", "RoomType", "InvoiceStatus",
     "WasteCategory", "AlertSeverity", "AlertStatus", "AuditAction",
     "MessCategory", "MemberStatus", "ClientCategory", "MealType", "AttendanceStatus", "DiningStatus",
@@ -56,6 +62,6 @@ __all__ = [
     "MealAttendance",
     "MessBill", "GuestMealCharge", "MessBillCharge", "MessBillPayment",
     "Expense",
-    "Event", "EventMenuItem",
+    "Event", "EventMenuItem", "EventSetMenu", "EventSetMenuItem",
     "Directive",
 ]

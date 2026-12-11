@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '@/lib/api';
+import { useWidgetData } from '@/components/dashboard/board/dataCache';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -202,18 +203,18 @@ function RevenueDetailDialog({ open, onClose }: { open: boolean; onClose: () => 
   );
 }
 
-export default function RevenueWidget() {
-  const [summary, setSummary] = useState<RevenueSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailOpen, setDetailOpen] = useState(false);
+const fetchRevenue = (signal: AbortSignal) => api.get('/reports/revenue-summary', { signal }).then(r => r.data as RevenueSummary);
 
-  useEffect(() => {
-    queueMicrotask(async () => {
-      try { const res = await api.get('/reports/revenue-summary'); setSummary(res.data); }
-      catch { toast.error('Failed to load revenue'); }
-      finally { setLoading(false); }
-    });
-  }, []);
+export default function RevenueWidget() {
+  // Through the dashboard's shared cache: re-mounting (e.g. leaving edit
+  // mode) reuses fresh data, and the board's once-a-minute refresh reaches it.
+  const q = useWidgetData<RevenueSummary>('revenue-summary', fetchRevenue, { ttl: 60_000 });
+  const summary = q.data ?? null;
+  const loading = q.loading;
+  const [detailOpen, setDetailOpen] = useState(false);
+  // Toast only when nothing could be shown; a failed background refresh keeps
+  // the last good figures on screen without nagging every minute.
+  useEffect(() => { if (q.error && q.data === undefined) toast.error('Failed to load revenue'); }, [q.error, q.data]);
 
   const sparkData = summary?.sparkline.map((v, i) => ({ i, v })) ?? [];
   const up = (summary?.pct_change ?? 0) >= 0;

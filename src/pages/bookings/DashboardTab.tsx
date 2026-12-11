@@ -222,7 +222,7 @@ export default function DashboardTab({ onOpenRoom, onChanged }: DashboardTabProp
                 </div>
                 <p className="text-sm text-muted-foreground flex items-center gap-1">
                   <ChefHat size={12} className={d.kitchen_finalized_by_name ? 'text-emerald-600' : ''} />
-                  {d.kitchen_finalized_by_name ? `Kitchen finalized by ${d.kitchen_finalized_by_name}` : 'Kitchen not finalized yet'}
+                  {d.kitchen_finalized_by_name ? `Kitchen sent the food bill (${d.kitchen_finalized_by_name})` : "Kitchen hasn't sent the food bill yet"}
                 </p>
               </div>
             ))}

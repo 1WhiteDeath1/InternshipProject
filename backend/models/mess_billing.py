@@ -23,6 +23,10 @@ class MessBill(Base):
     # generate_bills, editable via correct_mess_bill_field like base_menu_amount/
     # stay_amount (replaces the old read-only "% of Extra Messing" estimate).
     gas_amount = Column(Numeric(12, 2), default=0)
+    # Miscellaneous charge: a flat percentage (setting
+    # mess_misc_charge_percentage, default 5) of all the period's food -
+    # messing + guest meals + special orders.
+    misc_amount = Column(Numeric(12, 2), default=0)
     applied_discount_rate = Column(Numeric(4, 2), default=0)
     discount_amount = Column(Numeric(12, 2), default=0)
     discount_approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
@@ -49,6 +53,7 @@ class MessBill(Base):
     generated_by = Column(Integer, ForeignKey("users.id"))
 
     member = relationship("Member")
+    charges = relationship("MessBillCharge", back_populates="mess_bill", order_by="MessBillCharge.id")
 
     __table_args__ = (
         Index("uq_messbill_period", "member_id", "year", "month", unique=True),
@@ -73,7 +78,7 @@ class MessBillCharge(Base):
     created_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    mess_bill = relationship("MessBill")
+    mess_bill = relationship("MessBill", back_populates="charges")
 
     __table_args__ = (
         Index("idx_messbillcharge_bill", "mess_bill_id"),
@@ -94,6 +99,10 @@ class MessBillPayment(Base):
     # Required when method is online_ag_branch, optional for bank_transfer -
     # mirrors InvoicePayment.voucher_number (see billing.py's PaymentCreate).
     voucher_number = Column(String(50), nullable=True)
+    # AG Branch's cut of an Online/AG Branch payment (pct x this row's own
+    # amount) - mirrors InvoicePayment.ag_branch_fee.
+    ag_branch_fee = Column(Numeric(10, 2), nullable=True)
+    receipt_id = Column(Integer, ForeignKey("payment_receipts.id"), nullable=True)
     notes = Column(Text)
     received_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)

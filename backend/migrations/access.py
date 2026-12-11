@@ -54,6 +54,18 @@ _ROLE_PERMISSIONS = {
         # so granting it can never also unlock Booking NCO's write-capable
         # Bookings page (see the comment above).
         "rooms_overview": "V",
+        # Same idea for stores: the read-only Stores page (src/pages/
+        # StoresOverview.tsx) - stock levels, price trends, purchases, waste
+        # and counts - without inventory:view, which would surface Kitchen
+        # NCO's operational Inventory & Procurement page.
+        "stores_overview": "V",
+        # Same idea for money: read-only customer accounts (every member's and
+        # guest's bills, payments, receipts and advance credit - Customer
+        # Billing and each member's page) without billing/clerk_desk, which
+        # would surface the Clerk's operational pages. No write endpoint
+        # accepts this module. Not given to Deputy Manager: accounts carry
+        # phone numbers and addresses (PII), which Deputy deliberately lacks.
+        "accounts_overview": "V",
         # Policy: rate cards are a management decision; menu changes are
         # Kitchen NCO-proposed but Manager approves ("A" only, same narrow-
         # slice pattern as billing corrections above). Mess/Gas charge rates
@@ -63,12 +75,22 @@ _ROLE_PERMISSIONS = {
         # fully owned operationally by Kitchen NCO, see its block below), and system config
         "users": "VCE", "roles": "VCE", "members": "VCE",
         "settings": "VE", "features": "VE", "backup": "VC", "branding": "VE", "import_export": "VC",
-        # View-only - the Dashboard's Events widget summarizes what Deputy
-        # Manager/Kitchen NCO are running; Manager doesn't operate it.
-        "events": "V",
+        # View-only for running events - the Dashboard's Events widget
+        # summarizes what Deputy Manager/Kitchen NCO are running; Manager
+        # doesn't operate it. "A" = price authority over the set event menus
+        # customers choose from (backend/models/events.py EventSetMenu).
+        "events": "VA",
         # One-way instruction feed: Manager is the only sender ("C"), and can
         # also see directives addressed to their own role ("V") like everyone else.
         "directives": "VC",
+        # Dashboard templates: "E" shares a template with everyone, "A" picks
+        # which board each role starts from (Dashboard > Templates). Every
+        # account can always arrange its own board and keep private
+        # templates without any permission - this only gates the shared bits.
+        "dashboards": "EA",
+        # Data Export: approves Clerk requests for sensitive data (phone, ID,
+        # addresses, audit/security records) and can export it directly.
+        "data_exports": "VCA",
     },
     # Acting-manager oversight. Same shape as Manager MINUS: users/roles (no access
     # admin), audit + alerts (no logs), members (PII), and discount authority. Keeps
@@ -78,14 +100,16 @@ _ROLE_PERMISSIONS = {
     "Deputy Manager": {
         "reports": "V",
         "procurement": "V",
-        # Same read-only Rooms page as Manager - see that role's comment.
-        "rooms_overview": "V",
+        # Same read-only Rooms and Stores pages as Manager - see that role's comment.
+        "rooms_overview": "V", "stores_overview": "V",
         "tariffs": "V", "womens_bloc_rates": "VE", "menu": "A", "mess_rates": "V",
         "settings": "VE", "features": "VE", "backup": "VC", "branding": "VE",
         # Owns hall/function event bookings end-to-end: creates them, sets
         # the hall/capacity/headcount, and is the one who postpones/cancels
         # if a capacity issue comes up (no automated conflict check exists).
-        "events": "VCE", "directives": "V",
+        "events": "VCEA", "directives": "V",
+        # Can share dashboard templates, but role defaults stay Manager's call.
+        "dashboards": "E",
     },
     # Owns billing/finalization end-to-end: charge logging, invoicing, the
     # monthly mess-bill run, and settlement. Discount/complimentary authority
@@ -98,6 +122,9 @@ _ROLE_PERMISSIONS = {
     # money-facing or front-desk staff (see Booking NCO below).
     "Clerk": {
         "clerk_desk": "VCE", "billing": "VCE", "mess_billing": "VCEA",
+        # Data Export: any non-personal data; sensitive data only through a
+        # Manager-approved request (backend/routers/data_exports.py).
+        "data_exports": "VC",
         "members": "V", "tariffs": "V", "womens_bloc_rates": "V",
         # View-only - needs to see which events are completed and ready to
         # invoice; the actual invoice-generation endpoint is gated on

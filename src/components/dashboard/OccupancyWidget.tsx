@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
+import { useWidgetData } from '@/components/dashboard/board/dataCache';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -8,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { ResizableDialog } from '@/components/dashboard/ResizableDialog';
 import { BedDouble, CalendarDays, ChevronDown, ChevronUp } from 'lucide-react';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
-import { ROOM_STATE_COLORS } from '@/components/RoomStatusDonut';
+import { ROOM_COLORS as ROOM_STATE_COLORS } from '@/components/dashboard/board/palette';
 import { RoomStatusPill, HousekeepingBadge } from '@/pages/bookings/badges';
 import { ROOM_STATUS_META } from '@/pages/bookings/shared';
 
@@ -36,8 +37,8 @@ interface WeekCell { date: string; status: string; guest_name: string | null; }
 interface WeekRoom { id: number; room_number: string; cells: WeekCell[]; }
 interface WeekData { dates: string[]; rooms: WeekRoom[]; }
 
-// Shared with RoomStatusDonut so occupied/vacant/reserved/maintenance mean
-// the same color everywhere in the app, not just within this widget.
+// The board's room-state colours (board/palette.ts), so occupied/vacant/reserved/maintenance mean
+// the same colour in every dashboard widget.
 const OCCUPIED_COLOR = ROOM_STATE_COLORS.occupied;
 const NOT_OCCUPIED_COLOR = ROOM_STATE_COLORS.vacant;
 
@@ -276,18 +277,18 @@ function OccupancyDetailDialog({ open, onClose }: { open: boolean; onClose: () =
   );
 }
 
-export default function OccupancyWidget() {
-  const [detail, setDetail] = useState<OccupancyDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailOpen, setDetailOpen] = useState(false);
+const fetchOccupancy = (signal: AbortSignal) => api.get('/reports/occupancy-detail', { signal }).then(r => r.data as OccupancyDetail);
 
-  useEffect(() => {
-    queueMicrotask(async () => {
-      try { const res = await api.get('/reports/occupancy-detail'); setDetail(res.data); }
-      catch { toast.error('Failed to load occupancy'); }
-      finally { setLoading(false); }
-    });
-  }, []);
+export default function OccupancyWidget() {
+  // Through the dashboard's shared cache: re-mounting (e.g. leaving edit
+  // mode) reuses fresh data, and the board's once-a-minute refresh reaches it.
+  const q = useWidgetData<OccupancyDetail>('occupancy-detail', fetchOccupancy, { ttl: 30_000 });
+  const detail = q.data ?? null;
+  const loading = q.loading;
+  const [detailOpen, setDetailOpen] = useState(false);
+  // Toast only when nothing could be shown; a failed background refresh keeps
+  // the last good figures on screen without nagging every minute.
+  useEffect(() => { if (q.error && q.data === undefined) toast.error('Failed to load occupancy'); }, [q.error, q.data]);
 
   const compactData = detail ? [
     { name: 'Occupied', value: detail.occupied_count, color: OCCUPIED_COLOR },

@@ -2,7 +2,7 @@ import {
   LayoutDashboard, Package, BedDouble, Receipt,
   Shield, Users, UserCog, ClipboardList, Bell, BarChart3,
   Settings, FileUp, IdCard, Wallet, ChefHat, LayoutGrid, Contact, UserCircle2,
-  TrendingUp, CalendarDays, MessageSquare, Scale, Banknote, Landmark,
+  TrendingUp, CalendarDays, MessageSquare, Scale, FileDown,
 } from 'lucide-react';
 
 export interface Permission { module: string; action: string }
@@ -12,7 +12,7 @@ export interface NavItem {
   label: string;
   icon: typeof LayoutDashboard;
   feature?: string | null;
-  badge?: 'alertCount' | 'directiveCount';
+  badge?: 'alertCount' | 'directiveCount' | 'exportReadyCount';
   requiredPermission?: Permission;
   requiredPermissionAny?: Permission[];
   requiredPermissionAll?: Permission[];
@@ -22,6 +22,9 @@ export interface NavItem {
   // (see the numbered comment below) IS the group order too - no separate
   // list to keep in sync.
   group?: string;
+  // Kept for route guarding (App.tsx reads the permission from here) but
+  // not shown in the sidebar - reachable from a link inside another page.
+  hidden?: boolean;
 }
 
 // Single source of truth for "which permission does this screen need" -
@@ -53,23 +56,32 @@ export const navItems: NavItem[] = [
 
   // --- Money & desk operations (Clerk) ---
   { path: '/clerk-desk', label: 'Clerk Desk', icon: LayoutGrid, feature: 'clerk_desk', requiredPermission: { module: 'clerk_desk', action: 'view' }, group: 'Front Desk & Billing' },
-  { path: '/billing', label: 'Billing', icon: Receipt, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
+  // One searchable Customer Billing History for guests AND members - replaces
+  // the old separate Billing (guest invoices) and Mess Billing sidebar items.
+  // Manager reaches the same page read-only through accounts_overview:view
+  // (no payment, advance, void, template or bill-edit controls).
+  { path: '/billing', label: 'Customer Billing', icon: Receipt, feature: null, requiredPermissionAny: [{ module: 'billing', action: 'view' }, { module: 'accounts_overview', action: 'view' }], group: 'Front Desk & Billing' },
   // Clerk owns mess_billing end-to-end now (generate, issue, collect) - this
   // standalone page is their entry point for generating the period's bills
   // and logging guest meal charges; Clerk Desk's Members tab is where they
   // issue/collect/discount/print what gets generated here.
-  { path: '/mess-billing', label: 'Mess Billing', icon: Wallet, feature: 'mess_billing', requiredPermission: { module: 'mess_billing', action: 'view' }, group: 'Front Desk & Billing' },
-  { path: '/billing-reports', label: 'Income & Cost', icon: Scale, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
-  // Same page as Income & Cost above (AG Branch is one card within it) -
-  // a second, distinctly-labeled entry point so it's directly reachable
-  // from the sidebar by its own name, not just as a scroll-down inside a
-  // broader financial-summary page.
-  { path: '/billing-reports#ag-branch', label: 'AG Branch Advance Report', icon: Landmark, feature: null, requiredPermission: { module: 'billing', action: 'view' }, group: 'Front Desk & Billing' },
-  { path: '/expenses', label: 'Expenses', icon: Banknote, feature: null, requiredPermission: { module: 'clerk_desk', action: 'view' }, group: 'Front Desk & Billing' },
+  // Off the sidebar: generating member bills now happens on Clerk Desk ->
+  // Members, and bills are worked from Customer Billing. Still routable for
+  // logging sponsored guest meals (linked from Clerk Desk -> Members).
+  { path: '/mess-billing', label: 'Mess Billing', icon: Wallet, feature: 'mess_billing', requiredPermission: { module: 'mess_billing', action: 'view' }, group: 'Front Desk & Billing', hidden: true },
+  // Income & Cost, the AG Branch report and Expenses live together on one
+  // Finance page (tabs, one shared period picker) - see pages/finance/.
+  { path: '/finance', label: 'Finance', icon: Scale, feature: null, requiredPermissionAny: [{ module: 'billing', action: 'view' }, { module: 'clerk_desk', action: 'view' }], group: 'Front Desk & Billing' },
+  // Self-serve export builder over every area's data (backend/services/exports/).
+  // Sensitive columns need the Manager's per-export approval.
+  { path: '/exports', label: 'Data Export', icon: FileDown, feature: null, badge: 'exportReadyCount', requiredPermission: { module: 'data_exports', action: 'view' }, group: 'Front Desk & Billing' },
 
   // --- Kitchen & stock operations (Kitchen NCO) ---
   { path: '/kitchen', label: 'Kitchen', icon: ChefHat, feature: 'kitchen_module', requiredPermission: { module: 'kitchen', action: 'view' }, group: 'Kitchen & Stock' },
   { path: '/stock', label: 'Inventory & Procurement', icon: Package, feature: null, requiredPermission: { module: 'inventory', action: 'view' }, group: 'Kitchen & Stock' },
+  // Read-only Stores page for Manager/Deputy Manager (stores_overview:view) -
+  // the stock counterpart of the Rooms page below; never unlocks /stock.
+  { path: '/stores-overview', label: 'Stores', icon: Package, feature: null, requiredPermission: { module: 'stores_overview', action: 'view' }, group: 'Kitchen & Stock' },
   // No separate Attendance entry: marking who's eating and cooking for them
   // is one task, so it lives on Kitchen's Meals board. /attendance redirects
   // there (see App.tsx).
@@ -109,7 +121,7 @@ export const navItems: NavItem[] = [
   // of the three permissions that unlock a tab there, so e.g. Deputy
   // Manager (menu:approve only, no alerts:view) still reaches their Menu
   // Changes queue instead of losing the nav item entirely.
-  { path: '/alerts', label: 'Alerts & Approvals', icon: Bell, badge: 'alertCount', requiredPermissionAny: [{ module: 'alerts', action: 'view' }, { module: 'billing', action: 'approve' }, { module: 'menu', action: 'approve' }], group: 'Action Queue' },
+  { path: '/alerts', label: 'Alerts & Approvals', icon: Bell, badge: 'alertCount', requiredPermissionAny: [{ module: 'alerts', action: 'view' }, { module: 'billing', action: 'approve' }, { module: 'menu', action: 'approve' }, { module: 'data_exports', action: 'approve' }], group: 'Action Queue' },
   { path: '/directives', label: 'Directives', icon: MessageSquare, badge: 'directiveCount', requiredPermission: { module: 'directives', action: 'view' }, group: 'Action Queue' },
 
   // --- Analysis: the deep dive, not a daily stop ---

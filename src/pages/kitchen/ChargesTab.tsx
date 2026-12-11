@@ -18,7 +18,8 @@ import { SpecialOrderDialog, type SpecialOrderPreset } from '@/components/Specia
 /* Charges = what used to be two tabs, "Mess Charges Overview" and
    "Departures". Departures was never a different dataset - it's this same
    list filtered to who's leaving today - so it's a filter chip here instead
-   of a whole tab, and the finalize action moved onto the row itself.
+   of a whole tab, and "Send bill to clerk" (the same action as on the
+   Orders tab) sits on the row itself.
 
    Rows sort by what needs a decision (departing and not yet signed off)
    rather than alphabetically, so at 130 diners the handful that actually
@@ -53,6 +54,8 @@ export function ChargesTab() {
   const [gasRate, setGasRate] = useState<GasRate>({ percentage: 0, updated_at: null });
   const [gasRateInput, setGasRateInput] = useState('');
   const [ratesOpen, setRatesOpen] = useState(false);
+  const [miscInput, setMiscInput] = useState('');
+  const [miscRate, setMiscRate] = useState(5);
 
   const [breakdownTarget, setBreakdownTarget] = useState<OverviewRow | null>(null);
   const [specialPreset, setSpecialPreset] = useState<SpecialOrderPreset | null>(null);
@@ -77,6 +80,8 @@ export function ChargesTab() {
       const res = await api.get('/kitchen/gas-rate');
       setGasRate(res.data);
       setGasRateInput(String(res.data.percentage));
+      const misc = await api.get('/kitchen/misc-rate');
+      setMiscRate(misc.data.percentage); setMiscInput(String(misc.data.percentage));
     } catch { /* view/edit both permission-gated */ }
   }, []);
 
@@ -116,17 +121,21 @@ export function ChargesTab() {
     if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) { toast.error('Enter a percentage between 0 and 100'); return; }
     try {
       await api.put('/kitchen/gas-rate', { percentage });
-      toast.success('Gas charge percentage updated');
+      const misc = Number(miscInput);
+      if (Number.isFinite(misc) && misc >= 0 && misc <= 100 && misc !== miscRate) await api.put('/kitchen/misc-rate', { percentage: misc });
+      toast.success('Rates updated');
       fetchGasRate();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update the rate')); }
   };
 
-  const handleFinalize = async (bookingId: number) => {
+  // One hand-off action for the whole kitchen: the same call as the Orders
+  // tab's "Send bill to clerk" (it refuses while orders are still open).
+  const handleSendToClerk = async (bookingId: number) => {
     try {
-      await api.post(`/kitchen/departures/${bookingId}/finalize`);
-      toast.success('Mess/gas charges marked final — Clerk notified');
+      await api.post(`/kitchen/desk/room/${bookingId}/send-to-clerk`, {});
+      toast.success('Food bill sent to the clerk');
       fetchAll();
-    } catch (err) { toast.error(getErrorMessage(err, 'Failed to finalize')); }
+    } catch (err) { toast.error(getErrorMessage(err, 'Could not send the bill')); }
   };
 
   const openSpecial = (r: OverviewRow) => {
@@ -146,7 +155,7 @@ export function ChargesTab() {
       {needsSignoff > 0 && (
         <div className="flex items-center gap-2 rounded-md border border-blue-300 bg-blue-50 dark:bg-blue-950/20 px-3 py-2 text-sm text-blue-800 dark:text-blue-300">
           <LogOut size={16} />
-          {needsSignoff} guest{needsSignoff === 1 ? '' : 's'} leaving today still need your sign-off.
+          <span><b>{needsSignoff}</b> guest{needsSignoff === 1 ? ' is' : 's are'} checking out and the food bill hasn't been sent to the clerk yet.</span>
           <button type="button" className="underline font-medium" onClick={() => setFilter('departing')}>Show them</button>
         </div>
       )}
@@ -229,8 +238,9 @@ export function ChargesTab() {
                           <Button size="sm" variant="ghost" onClick={() => setBreakdownTarget(r)}>Breakdown</Button>
                         )}
                         {r.is_departing && (
-                          <Button size="sm" disabled={!!r.kitchen_finalized_by_name} onClick={() => handleFinalize(r.consumer_id)}>
-                            {r.kitchen_finalized_by_name ? 'Finalized' : 'Finalize'}
+                          <Button size="sm" disabled={!!r.kitchen_finalized_by_name} onClick={() => handleSendToClerk(r.consumer_id)}
+                            title={r.kitchen_finalized_by_name ? `Sent by ${r.kitchen_finalized_by_name}` : ''}>
+                            {r.kitchen_finalized_by_name ? 'Sent to clerk ✓' : 'Send bill to clerk'}
                           </Button>
                         )}
                       </div>
@@ -254,21 +264,24 @@ export function ChargesTab() {
         <div>
           <button type="button" onClick={() => setRatesOpen(o => !o)}
             className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1.5">
-            <Flame size={14} /> Gas charge fallback rate ({gasRate.percentage}%)
+            <Flame size={14} /> Charge rates — gas {gasRate.percentage}% of cooked food · misc {miscRate}% of all food
           </button>
           {ratesOpen && (
             <Card className="mt-2">
               <CardContent className="p-4 space-y-2 max-w-md">
                 <p className="text-xs text-muted-foreground">
-                  Only used for a dish with no gas charge of its own. Set a dish's real gas amount from the
-                  <Fuel size={12} className="inline mx-1" />icon on the Meals board and this is ignored for it.
+                  Gas is charged on cooked food only (tick dishes cooked / not cooked on the Menu tab). A dish's gas can still be
+                  set by hand for one meal from the <Fuel size={12} className="inline mx-1" />icon on the Meals board.
                 </p>
-                <Label>Gas charge (% of food)</Label>
-                <div className="flex gap-1.5">
-                  <Input type="number" min={0} max={100} disabled={!canEditRates}
-                    value={gasRateInput} onChange={e => setGasRateInput(e.target.value.replace(/^0+(?=\d)/, ''))} />
-                  {canEditRates && <Button size="sm" onClick={handleSaveGasRate}>Save</Button>}
+                <div className="grid grid-cols-2 gap-2">
+                  <div><Label>Gas (% of cooked food)</Label>
+                    <Input type="number" min={0} max={100} disabled={!canEditRates}
+                      value={gasRateInput} onChange={e => setGasRateInput(e.target.value.replace(/^0+(?=\d)/, ''))} /></div>
+                  <div><Label>Misc (% of all food)</Label>
+                    <Input type="number" min={0} max={100} disabled={!canEditRates}
+                      value={miscInput} onChange={e => setMiscInput(e.target.value.replace(/^0+(?=\d)/, ''))} /></div>
                 </div>
+                {canEditRates && <Button size="sm" onClick={handleSaveGasRate}>Save rates</Button>}
               </CardContent>
             </Card>
           )}

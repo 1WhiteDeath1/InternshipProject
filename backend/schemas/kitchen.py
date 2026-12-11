@@ -14,6 +14,7 @@ class MenuItemOut(BaseModel):
     day_of_week: Optional[str] = None
     price: float
     is_active: bool
+    is_cooked: bool = True
 
 
 class MenuItemProposal(BaseModel):
@@ -49,22 +50,51 @@ class EditRequestReject(BaseModel):
 
 
 class KitchenOrderCreate(BaseModel):
-    menu_item_id: int
+    """A menu dish (menu_item_id) or, for a special order that isn't on the
+    menu, custom_name + custom_price (+ is_cooked, which decides gas)."""
+    menu_item_id: Optional[int] = None
+    custom_name: Optional[str] = Field(None, max_length=200)
+    custom_price: Optional[float] = Field(None, ge=0)
+    is_cooked: Optional[bool] = None
     quantity_ordered: int = Field(1, gt=0)
     notes: Optional[str] = None
     is_ala_carte: bool = False
-    consumer_type: Optional[str] = None  # "member" | "guest"
+    consumer_type: Optional[str] = None  # "member" | "guest" | "walk_in"
     member_id: Optional[int] = None
     booking_id: Optional[int] = None
+    guest_id: Optional[int] = None  # standalone walk-in (no room)
     sla_minutes: Optional[int] = Field(None, gt=0)
 
     @model_validator(mode="after")
     def _check_consumer(self):
+        if not self.menu_item_id and not (self.custom_name or "").strip():
+            raise ValueError("Pick a menu dish or type the special order's name")
+        if not self.menu_item_id and self.custom_price is None:
+            raise ValueError("A special order needs a price")
         if self.is_ala_carte:
-            if bool(self.member_id) == bool(self.booking_id):
-                raise ValueError("Exactly one of member_id or booking_id is required for an a la carte order")
-            self.consumer_type = "member" if self.member_id else "guest"
+            if sum(bool(x) for x in (self.member_id, self.booking_id, self.guest_id)) != 1:
+                raise ValueError("Pick exactly one customer for the order")
+            self.consumer_type = "member" if self.member_id else ("guest" if self.booking_id else "walk_in")
         return self
+
+
+class WalkInCreate(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=200)
+    phone: Optional[str] = Field(None, max_length=50)
+
+
+class KitchenHandoffCreate(BaseModel):
+    note: Optional[str] = Field(None, max_length=500)
+    month: Optional[int] = Field(None, ge=1, le=12)  # members only - defaults to this month
+    year: Optional[int] = None
+
+
+class MenuCookedUpdate(BaseModel):
+    is_cooked: bool
+
+
+class MiscRateUpdate(BaseModel):
+    percentage: float = Field(..., ge=0, le=100)
 
 
 class KitchenOrderOut(BaseModel):

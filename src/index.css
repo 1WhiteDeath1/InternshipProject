@@ -7,6 +7,9 @@
     --background: 0 0% 100%;
     --foreground: 240 10% 3.9%;
     --card: 0 0% 100%;
+    /* Dashboard charts: grey for "the rest" and the track behind meters. */
+    --viz-neutral: #C9D2DD;
+    --viz-track: #E8EBEF;
     --card-foreground: 240 10% 3.9%;
     --popover: 0 0% 100%;
     --popover-foreground: 240 10% 3.9%;
@@ -43,6 +46,8 @@
     --background: 240 10% 3.9%;
     --foreground: 0 0% 98%;
     --card: 240 10% 3.9%;
+    --viz-neutral: #52525B;
+    --viz-track: #27272A;
     --card-foreground: 0 0% 98%;
     --popover: 240 10% 3.9%;
     --popover-foreground: 0 0% 98%;
@@ -151,4 +156,49 @@
 [data-collapsible="icon"] [data-slot="sidebar-content"]::-webkit-scrollbar {
   width: 0;
   height: 0;
+}
+
+/* Dashboard board (src/components/dashboard/board/WidgetBoard.tsx): a
+   12-column grid of 56px rows packed densely, so smaller widgets fill the
+   gaps beside bigger ones. Each cell sets its column span (--c0..--c4) and
+   row span (--r0..--r4) for phone, >=640, >=768, >=1024 and >=1280px.
+   On phones (one widget per row, so nothing to pack) a row grows with its
+   widget instead, the chosen height being the minimum - nothing gets cut off
+   on a narrow screen. */
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: auto;
+  gap: 16px;
+  grid-auto-flow: row dense;
+}
+.dash-cell {
+  min-width: 0;
+  min-height: calc(var(--r0) * 72px - 16px);
+  display: flex;
+  flex-direction: column;
+  grid-column: span var(--c0) / span var(--c0);
+}
+.dash-tiles {
+  display: grid;
+  gap: 16px;
+  grid-auto-rows: var(--tile-h);
+  grid-template-columns: repeat(var(--t0), minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+  .dash-grid { grid-auto-rows: 56px; }
+  .dash-cell { min-height: 0; grid-column: span var(--c1) / span var(--c1); grid-row: span var(--r1) / span var(--r1); }
+  .dash-tiles { grid-template-columns: repeat(var(--t1), minmax(0, 1fr)); }
+}
+@media (min-width: 768px) {
+  .dash-cell { grid-column: span var(--c2) / span var(--c2); grid-row: span var(--r2) / span var(--r2); }
+  .dash-tiles { grid-template-columns: repeat(var(--t2), minmax(0, 1fr)); }
+}
+@media (min-width: 1024px) {
+  .dash-cell { grid-column: span var(--c3) / span var(--c3); grid-row: span var(--r3) / span var(--r3); }
+  .dash-tiles { grid-template-columns: repeat(var(--t3), minmax(0, 1fr)); }
+}
+@media (min-width: 1280px) {
+  .dash-cell { grid-column: span var(--c4) / span var(--c4); grid-row: span var(--r4) / span var(--r4); }
+  .dash-tiles { grid-template-columns: repeat(var(--t4), minmax(0, 1fr)); }
 }
