@@ -6,7 +6,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
-import { Lock, Flame, RotateCcw, ChevronDown, ChevronRight, Plus, XCircle, Search } from 'lucide-react';
+import { Lock, Flame, RotateCcw, ChevronDown, ChevronRight, Plus, XCircle, Search, Loader2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { defaultMealForNow } from '@/lib/mealDefaults';
 import { MealAttendanceOmnibar } from '@/components/MealAttendanceOmnibar';
@@ -14,6 +14,7 @@ import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { SpecialOrderDialog } from '@/components/SpecialOrderDialog';
 import { DishDetailDialog, type DishDetail, type DishPerson } from '@/pages/kitchen/DishDetailDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 /* The merged Meals board - the old standalone Attendance page plus Kitchen's
    Production tab, in one screen organised by DISH rather than by person.
@@ -191,21 +192,23 @@ export function MealsBoard() {
     finally { setBusy(false); }
   };
 
-  const handleDishCooked = async (dish: BoardDish) => {
+  const { isBusy, run } = useBusy();
+
+  const handleDishCooked = (dish: BoardDish) => run(`dish:${dish.menu_item_id}`, async () => {
     try {
       await api.post('/kitchen/meal-board/dish-cooked', { date, meal_type: meal, menu_item_id: dish.menu_item_id });
       toast.success(`${dish.name} marked cooked`);
       await fetchBoard();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to mark cooked')); }
-  };
+  });
 
-  const handleSpecial = async (o: BoardSpecial, action: 'start-cooking' | 'complete' | 'cancel') => {
+  const handleSpecial = (o: BoardSpecial, action: 'start-cooking' | 'complete' | 'cancel') => run(`special:${o.id}`, async () => {
     try {
       await api.post(`/kitchen/orders/${o.id}/${action}`);
       toast.success(action === 'cancel' ? 'Cancelled' : action === 'complete' ? 'Done' : 'Cooking started');
       await fetchBoard();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update the order')); }
-  };
+  });
 
   const commitToggle = async (r: MatrixRow, present: boolean) => {
     try {
@@ -275,8 +278,8 @@ export function MealsBoard() {
       </button>
       {d.status !== 'served' && (
         <div className="px-2.5 pb-2.5">
-          <Button size="sm" className="w-full h-7 bg-orange-600 hover:bg-orange-700" onClick={() => handleDishCooked(d)}>
-            <Flame size={13} className="mr-1" /> Cooked
+          <Button size="sm" className="w-full h-7 bg-orange-600 hover:bg-orange-700" disabled={isBusy(`dish:${d.menu_item_id}`)} onClick={() => handleDishCooked(d)}>
+            {isBusy(`dish:${d.menu_item_id}`) ? <Loader2 size={13} className="mr-1 animate-spin" /> : <Flame size={13} className="mr-1" />} Cooked
           </Button>
         </div>
       )}
@@ -294,15 +297,15 @@ export function MealsBoard() {
         {o.status !== 'served' && <p className={`text-xs font-mono ${overdue ? 'text-red-600' : 'text-muted-foreground'}`}>{label}</p>}
         <div className="flex gap-1">
           {(o.status === 'pending' || (isLate && !o.cooking_started_at)) && (
-            <Button size="sm" className="flex-1 h-7 bg-orange-600 hover:bg-orange-700" onClick={() => handleSpecial(o, 'start-cooking')}>
-              <Flame size={13} className="mr-1" /> Start
+            <Button size="sm" className="flex-1 h-7 bg-orange-600 hover:bg-orange-700" disabled={isBusy(`special:${o.id}`)} onClick={() => handleSpecial(o, 'start-cooking')}>
+              {isBusy(`special:${o.id}`) ? <Loader2 size={13} className="mr-1 animate-spin" /> : <Flame size={13} className="mr-1" />} Start
             </Button>
           )}
           {(o.status === 'cooking' || (isLate && o.cooking_started_at)) && (
-            <Button size="sm" className="flex-1 h-7 bg-green-600 hover:bg-green-700" onClick={() => handleSpecial(o, 'complete')}>Done</Button>
+            <Button size="sm" className="flex-1 h-7 bg-green-600 hover:bg-green-700" disabled={isBusy(`special:${o.id}`)} onClick={() => handleSpecial(o, 'complete')}>{isBusy(`special:${o.id}`) && <Loader2 size={13} className="mr-1 animate-spin" />}Done</Button>
           )}
           {o.status !== 'served' && (
-            <Button size="sm" variant="ghost" className="h-7" title="Cancel" onClick={() => handleSpecial(o, 'cancel')}>
+            <Button size="sm" variant="ghost" className="h-7" title="Cancel" disabled={isBusy(`special:${o.id}`)} onClick={() => handleSpecial(o, 'cancel')}>
               <XCircle size={14} className="text-red-500" />
             </Button>
           )}

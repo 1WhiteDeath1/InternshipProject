@@ -12,13 +12,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
-import { Wallet, RefreshCw, CheckCircle, DollarSign, Percent, Plus, Printer, FileText, ClipboardEdit } from 'lucide-react';
+import { Wallet, RefreshCw, CheckCircle, DollarSign, Percent, Plus, Printer, FileText, ClipboardEdit, Loader2 } from 'lucide-react';
 import { defaultMealForNow } from '@/lib/mealDefaults';
 import { formatCurrency } from '@/lib/currency';
 import { RoomLeaseDispatchView, DietInvoiceView } from '@/components/MessBillPrint';
 import { MasterBillView } from '@/components/MasterBillView';
 import { PaymentReceiptView } from '@/components/BillPrint';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 interface MessBill {
   id: number;
@@ -82,6 +83,7 @@ export default function MessBilling() {
   const [paymentBill, setPaymentBill] = useState<MessBill | null>(null);
   const [paymentAmount, setPaymentAmount] = useState(0);
   const [receiptPaymentId, setReceiptPaymentId] = useState<number | null>(null);
+  const { isBusy, run } = useBusy();
 
   const fetchBills = async () => {
     try {
@@ -116,13 +118,13 @@ export default function MessBilling() {
     });
   }, [month, year]);
 
-  const handleGenerate = async () => {
+  const handleGenerate = () => run('generate', async () => {
     try {
       const res = await api.post(`/mess-billing/generate?month=${month}&year=${year}`);
       toast.success(`Generated ${res.data.generated.length} bill(s), ${res.data.skipped_finalized.length} already finalized`);
       fetchBills();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to generate bills')); }
-  };
+  });
 
   const confirmGenerate = () => {
     const now = new Date();
@@ -151,14 +153,14 @@ export default function MessBilling() {
   }); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state]);
 
-  const handleIssueAll = async () => {
+  const handleIssueAll = () => run('issueAll', async () => {
     try {
       const res = await api.post(`/mess-billing/issue-all?month=${month}&year=${year}`);
       if (res.data.issued.length === 0) toast.info('No draft bills to issue');
       else toast.success(`Issued ${res.data.issued.length} bill(s)`);
       fetchBills();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to issue bills')); }
-  };
+  });
 
   const confirmIssueAll = () => {
     const drafts = bills.filter(b => b.status === 'draft');
@@ -174,12 +176,12 @@ export default function MessBilling() {
     });
   };
 
-  const handleIssue = async (id: number) => {
-    try { await api.post(`/mess-billing/bills/${id}/issue`); toast.success('Bill issued'); fetchBills(); }
+  const handleIssue = (id: number) => run(`issue:${id}`, async () => {
+    try { await api.post(`/mess-billing/bills/${id}/issue`); toast.success('Bill issued'); await fetchBills(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed to issue bill')); }
-  };
+  });
 
-  const handleRecordPayment = async () => {
+  const handleRecordPayment = () => run('payment', async () => {
     if (!paymentBill || paymentAmount <= 0) { toast.error('Enter a valid payment amount'); return; }
     try {
       const res = await api.post(`/mess-billing/bills/${paymentBill.id}/payments`, { amount: paymentAmount });
@@ -189,9 +191,9 @@ export default function MessBilling() {
       setReceiptPaymentId(res.data.id);
       fetchBills();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to record payment')); }
-  };
+  });
 
-  const handleApplyDiscount = async () => {
+  const handleApplyDiscount = () => run('discount', async () => {
     if (!discountBill || !discountReason.trim()) {
       toast.error('A reason is required to apply a discount');
       return;
@@ -203,9 +205,9 @@ export default function MessBilling() {
       setDiscountReason('');
       fetchBills();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to apply discount')); }
-  };
+  });
 
-  const handleCreateCharge = async () => {
+  const handleCreateCharge = () => run('charge', async () => {
     try {
       await api.post('/mess-billing/guest-charges', chargeForm);
       toast.success('Guest meal charge recorded');
@@ -213,7 +215,7 @@ export default function MessBilling() {
       setChargeForm(emptyChargeForm());
       fetchCharges();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to record charge')); }
-  };
+  });
 
   const statusBadge = (status: string) => {
     const colors: Record<string, string> = {
@@ -239,9 +241,9 @@ export default function MessBilling() {
             {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{new Date(2000, m - 1).toLocaleString('default', { month: 'long' })}</option>)}
           </select>
           <Input type="number" className="w-24" value={year} onChange={e => setYear(Number(e.target.value))} />
-          <Button onClick={confirmGenerate}><RefreshCw size={16} className="mr-1" /> Generate Bills</Button>
-          <Button variant="outline" onClick={confirmIssueAll} disabled={draftCount === 0 || loading}>
-            <CheckCircle size={16} className="mr-1" /> Issue All Drafts ({draftCount})
+          <Button onClick={confirmGenerate} disabled={isBusy('generate')}><RefreshCw size={16} className={`mr-1 ${isBusy('generate') ? 'animate-spin' : ''}`} /> {isBusy('generate') ? 'Generating…' : 'Generate Bills'}</Button>
+          <Button variant="outline" onClick={confirmIssueAll} disabled={draftCount === 0 || loading || isBusy('issueAll')}>
+            <CheckCircle size={16} className="mr-1" /> {isBusy('issueAll') ? 'Issuing…' : `Issue All Drafts (${draftCount})`}
           </Button>
           <Button variant="outline" onClick={() => setDispatchOpen(true)} disabled={bills.length === 0}>
             <Printer size={16} className="mr-1" /> Print Room-Lease Dispatch
@@ -282,7 +284,7 @@ export default function MessBilling() {
                       <TableCell>{statusBadge(b.status)}</TableCell>
                       <TableCell>
                         <div className="flex gap-1">
-                          {b.status === 'draft' && <Button size="sm" variant="ghost" onClick={() => handleIssue(b.id)}><CheckCircle size={16} className="text-blue-600" /></Button>}
+                          {b.status === 'draft' && <Button size="sm" variant="ghost" disabled={isBusy(`issue:${b.id}`)} onClick={() => handleIssue(b.id)}>{isBusy(`issue:${b.id}`) ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle size={16} className="text-blue-600" />}</Button>}
                           {(b.status === 'issued' || b.status === 'partially_paid') && (
                             <Button size="sm" variant="ghost" title="Record Payment" onClick={() => { setPaymentBill(b); setPaymentAmount(0); }}>
                               <DollarSign size={16} className="text-green-600" />
@@ -331,7 +333,7 @@ export default function MessBilling() {
                     </select>
                   </div>
                   <Input type="number" placeholder="Amount" min={0} value={chargeForm.amount} onChange={e => setChargeForm({...chargeForm, amount: Number(e.target.value)})} />
-                  <Button onClick={handleCreateCharge} className="w-full">Record Charge</Button>
+                  <Button onClick={handleCreateCharge} disabled={isBusy('charge')} className="w-full">{isBusy('charge') ? 'Recording…' : 'Record Charge'}</Button>
                 </div>
               </DialogContent>
             </Dialog>
@@ -370,7 +372,7 @@ export default function MessBilling() {
               <div className="space-y-3">
                 <div><Label>Discount Rate (%)</Label><Input type="number" min={0} max={100} value={discountRate} onChange={e => setDiscountRate(Number(e.target.value))} /></div>
                 <div><Label>Reason (required)</Label><Input value={discountReason} onChange={e => setDiscountReason(e.target.value)} placeholder="e.g. Hardship case, command directive" /></div>
-                <Button onClick={handleApplyDiscount} className="w-full">Apply Discount</Button>
+                <Button onClick={handleApplyDiscount} disabled={isBusy('discount')} className="w-full">{isBusy('discount') ? 'Applying…' : 'Apply Discount'}</Button>
               </div>
             )}
           </DialogContent>
@@ -392,7 +394,7 @@ export default function MessBilling() {
                 Total: {formatCurrency(paymentBill.total_amount + (paymentBill.last_debit_balance || 0))} &middot; Paid: {formatCurrency(paymentBill.amount_paid || 0)}
               </p>
               <div><Label>Payment Amount</Label><Input type="number" min={0} value={paymentAmount || ''} onChange={e => setPaymentAmount(Number(e.target.value))} /></div>
-              <Button onClick={handleRecordPayment} className="w-full">Record Payment</Button>
+              <Button onClick={handleRecordPayment} disabled={isBusy('payment')} className="w-full">{isBusy('payment') ? 'Recording…' : 'Record Payment'}</Button>
             </div>
           )}
         </DialogContent>

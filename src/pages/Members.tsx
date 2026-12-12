@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { Search, Plus, IdCard, ArrowRightLeft, Receipt } from 'lucide-react';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 interface Member {
   id: number;
@@ -73,6 +74,8 @@ export default function Members() {
     return () => window.removeEventListener('members:changed', fetchMembers);
   }, [search]);
 
+  const { isBusy, run } = useBusy();
+
   const openCreate = () => {
     setEditingId(null);
     setForm(emptyForm);
@@ -91,7 +94,7 @@ export default function Members() {
     setDialogOpen(true);
   };
 
-  const handleSave = async () => {
+  const handleSave = () => run('save', async () => {
     if (form.is_hra && form.hra_stay_type === 'out_of_mess' && !form.dorm_location.trim()) {
       toast.error('Dorm Location / Details is required for an out-of-mess HRA member');
       return;
@@ -116,7 +119,7 @@ export default function Members() {
       setDialogOpen(false);
       fetchMembers();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save member')); }
-  };
+  });
 
   const handleStatusChange = (id: number, status: string) => {
     const member = members.find(m => m.id === id);
@@ -229,7 +232,7 @@ export default function Members() {
                   )}
                 </div>
               )}
-              <Button onClick={handleSave} className="w-full">{editingId ? 'Save Changes' : 'Create Member'}</Button>
+              <Button onClick={handleSave} disabled={isBusy('save')} className="w-full">{isBusy('save') ? 'Saving…' : editingId ? 'Save Changes' : 'Create Member'}</Button>
             </div>
           </DialogContent>
         </Dialog>

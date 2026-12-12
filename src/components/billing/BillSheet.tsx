@@ -10,6 +10,7 @@ import { SettlementDialog, type CustomerRef } from './SettlementDialog';
 import { TemplateManager, type BillTemplate } from './TemplateManager';
 import { useAuth } from '@/contexts/useAuth';
 import { hasPermission } from '@/contexts/auth-context';
+import { useBusy } from '@/hooks/useBusy';
 
 /* The Bill Sheet - the bill as an editable spreadsheet laid out exactly like
    the mess's paper bill book (Details / Rs / Ps, Last Debit Balance first,
@@ -124,6 +125,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
   const [showPrint, setShowPrint] = useState(false);
   const [settleOpen, setSettleOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const { isBusy, run } = useBusy();
   const cellRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const query = invoiceIds && invoiceIds.length ? `invoice_ids=${invoiceIds.join(',')}` : `mess_bill_id=${messBillId}`;
@@ -209,7 +211,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
     finally { setSaving(false); }
   };
 
-  const makeAndPrint = async () => {
+  const makeAndPrint = () => run('make', async () => {
     if (!data) return;
     if (dirty && !(await save())) return;
     try {
@@ -221,7 +223,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
       onChanged?.();
       setShowPrint(true);
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to make the bill')); }
-  };
+  });
 
   const cell = 'h-8 w-full bg-transparent px-1.5 text-sm outline-none focus:bg-blue-50 dark:focus:bg-blue-950/40 focus:ring-2 focus:ring-blue-500 focus:ring-inset disabled:cursor-default';
   const td = 'border border-border p-0 align-middle';
@@ -376,7 +378,7 @@ export function BillSheet({ invoiceIds, messBillId, onClose, onChanged }: {
                 {!locked && (
                   <>
                     <Button variant="outline" disabled={!dirty || saving} onClick={save}><Save size={15} className="mr-1" /> {saving ? 'Saving…' : 'Save'}</Button>
-                    <Button disabled={saving} onClick={makeAndPrint}><Printer size={15} className="mr-1" /> Make Bill &amp; Print</Button>
+                    <Button disabled={saving || isBusy('make')} onClick={makeAndPrint}><Printer size={15} className="mr-1" /> {isBusy('make') ? 'Working…' : 'Make Bill & Print'}</Button>
                   </>
                 )}
                 {madeLocked && <Button variant="outline" onClick={() => setShowPrint(true)}><Printer size={15} className="mr-1" /> Print Bill</Button>}

@@ -16,7 +16,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Cell } from 'recharts';
 import { toast } from 'sonner';
-import { Search, Plus, Camera, UserCircle2, Trophy, TrendingDown, Clock3, Users as UsersIcon } from 'lucide-react';
+import { Search, Plus, Camera, UserCircle2, Trophy, TrendingDown, Clock3, Users as UsersIcon, Loader2 } from 'lucide-react';
+import { useBusy } from '@/hooks/useBusy';
 
 interface Attendant {
   id: number;
@@ -143,7 +144,9 @@ export default function Attendants() {
     setDialogOpen(true);
   };
 
-  const handleSave = async () => {
+  const { isBusy, run } = useBusy();
+
+  const handleSave = () => run('save', async () => {
     try {
       if (editingId) {
         await api.put(`/attendants/${editingId}`, form);
@@ -155,16 +158,16 @@ export default function Attendants() {
       setDialogOpen(false);
       fetchAttendants();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save attendant')); }
-  };
+  });
 
-  const handleToggleDuty = async (a: Attendant) => {
+  const handleToggleDuty = (a: Attendant) => run(`duty:${a.id}`, async () => {
     try {
       await api.put(`/attendants/${a.id}/duty`, { on_duty: !a.on_duty });
       toast.success(a.on_duty ? `${a.full_name} clocked out` : `${a.full_name} clocked in`);
       fetchAttendants();
       fetchSummary(period);
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update duty status')); }
-  };
+  });
 
   const handlePhotoUpload = async (id: number, file: File) => {
     try {
@@ -218,7 +221,7 @@ export default function Attendants() {
                         <option value="night">Night</option>
                       </select>
                     </div>
-                    <Button onClick={handleSave} className="w-full">{editingId ? 'Save Changes' : 'Add Attendant'}</Button>
+                    <Button onClick={handleSave} disabled={isBusy('save')} className="w-full">{isBusy('save') ? 'Saving…' : editingId ? 'Save Changes' : 'Add Attendant'}</Button>
                   </div>
                 </DialogContent>
               </Dialog>
@@ -278,7 +281,8 @@ export default function Attendants() {
                       <TableCell onClick={e => e.stopPropagation()}>
                         {canEdit ? (
                           <Button size="sm" variant={a.on_duty ? 'default' : 'outline'} className={a.on_duty ? 'bg-emerald-600 hover:bg-emerald-700' : ''}
-                            onClick={() => handleToggleDuty(a)}>
+                            disabled={isBusy(`duty:${a.id}`)} onClick={() => handleToggleDuty(a)}>
+                            {isBusy(`duty:${a.id}`) && <Loader2 size={14} className="mr-1 animate-spin" />}
                             {a.on_duty ? 'Clock Out' : 'Clock In'}
                           </Button>
                         ) : (

@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
-import { Settings as SettingsIcon, Save, Database, Shield, ToggleLeft, Archive, BedDouble } from 'lucide-react';
+import { Settings as SettingsIcon, Save, Database, Shield, ToggleLeft, Archive, BedDouble, Loader2 } from 'lucide-react';
+import { useBusy } from '@/hooks/useBusy';
 
 interface SystemSetting {
   id: number;
@@ -74,23 +75,25 @@ export default function Settings() {
     });
   }, [user]);
 
-  const handleSaveSetting = async (key: string) => {
+  const { isBusy, run } = useBusy();
+
+  const handleSaveSetting = (key: string) => run(`setting:${key}`, async () => {
     try {
       await api.put(`/settings/${key}`, { value: editing[key] });
       toast.success('Setting saved');
       fetchSettings();
     } catch { toast.error('Failed'); }
-  };
+  });
 
-  const handleToggleFeature = async (id: number, enabled: boolean) => {
+  const handleToggleFeature = (id: number, enabled: boolean) => run(`feature:${id}`, async () => {
     try {
       await api.put(`/features/${id}/toggle`, { enabled });
       toast.success('Feature updated');
       fetchFeatures();
     } catch { toast.error('Failed'); }
-  };
+  });
 
-  const handleSaveCapacity = async (roomId: number) => {
+  const handleSaveCapacity = (roomId: number) => run(`capacity:${roomId}`, async () => {
     const raw = capacityEditing[roomId];
     const capacity = Number(raw);
     if (!raw || !Number.isInteger(capacity) || capacity < 1) { toast.error('Capacity must be a whole number of 1 or more'); return; }
@@ -100,15 +103,15 @@ export default function Settings() {
       setCapacityEditing(e => { const next = { ...e }; delete next[roomId]; return next; });
       fetchRooms();
     } catch { toast.error('Failed to update capacity'); }
-  };
+  });
 
-  const handleBackup = async () => {
+  const handleBackup = () => run('backup', async () => {
     try {
       await api.post('/backup/create');
       toast.success('Backup created');
       fetchBackups();
     } catch { toast.error('Failed'); }
-  };
+  });
 
   const groupedFeatures = features.reduce((acc: Record<string, FeatureFlag[]>, f) => {
     if (!acc[f.department]) acc[f.department] = [];
@@ -140,7 +143,7 @@ export default function Settings() {
                 onChange={e => setEditing({...editing, [s.key]: e.target.value})}
                 className="w-48"
               />
-              <Button size="sm" onClick={() => handleSaveSetting(s.key)}><Save size={14} /></Button>
+              <Button size="sm" disabled={isBusy(`setting:${s.key}`)} onClick={() => handleSaveSetting(s.key)}>{isBusy(`setting:${s.key}`) ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}</Button>
             </div>
           ))}
         </CardContent>
@@ -166,7 +169,7 @@ export default function Settings() {
                 onChange={e => setCapacityEditing({ ...capacityEditing, [r.id]: e.target.value })}
                 className="w-20"
               />
-              <Button size="sm" disabled={!hasPermission(user, 'settings', 'edit')} onClick={() => handleSaveCapacity(r.id)}><Save size={14} /></Button>
+              <Button size="sm" disabled={!hasPermission(user, 'settings', 'edit') || isBusy(`capacity:${r.id}`)} onClick={() => handleSaveCapacity(r.id)}>{isBusy(`capacity:${r.id}`) ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}</Button>
             </div>
           ))}
           {rooms.length === 0 && <p className="text-sm text-muted-foreground">No rooms found</p>}
@@ -187,7 +190,7 @@ export default function Settings() {
                       <p className="text-sm font-medium">{f.name}</p>
                       <p className="text-xs text-muted-foreground">{f.description}</p>
                     </div>
-                    <Switch checked={f.enabled} onCheckedChange={(v) => handleToggleFeature(f.id, v)} />
+                    <Switch checked={f.enabled} disabled={isBusy(`feature:${f.id}`)} onCheckedChange={(v) => handleToggleFeature(f.id, v)} />
                   </div>
                 ))}
               </div>
@@ -201,7 +204,7 @@ export default function Settings() {
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><Database size={18} /> Backup</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <div className="flex items-center gap-3">
-            <Button onClick={handleBackup}><Archive size={16} className="mr-2" /> Create Backup Now</Button>
+            <Button onClick={handleBackup} disabled={isBusy('backup')}>{isBusy('backup') ? <Loader2 size={16} className="mr-2 animate-spin" /> : <Archive size={16} className="mr-2" />} {isBusy('backup') ? 'Saving…' : 'Create Backup Now'}</Button>
           </div>
           {backups.length > 0 && (
             <div className="space-y-2">

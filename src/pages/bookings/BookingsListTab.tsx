@@ -8,11 +8,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { DateRangeFilter } from '@/components/DateRangeFilter';
 import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
-import { Search, LogIn, LogOut, Ban, UserX, TimerOff, Globe } from 'lucide-react';
+import { Search, LogIn, LogOut, Ban, UserX, TimerOff, Globe, Loader2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { todayISO, type Booking } from './shared';
 import { StatusBadge } from './badges';
+import { useBusy } from '@/hooks/useBusy';
 
 interface BookingsListTabProps {
   onChanged: () => void;
@@ -43,10 +44,12 @@ export default function BookingsListTab({ onChanged, readOnly }: BookingsListTab
 
   const refresh = useCallback(() => { fetchBookings(); onChanged(); }, [fetchBookings, onChanged]);
 
-  const handleCheckIn = async (id: number) => {
+  const { isBusy, run } = useBusy();
+
+  const handleCheckIn = (id: number) => run(`checkin:${id}`, async () => {
     try { await api.post(`/bookings/${id}/check-in`); toast.success('Checked in'); refresh(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
+  });
   const handleCancel = (b: Booking) => setConfirm({
     title: `Cancel booking ${b.booking_reference}?`,
     description: `${b.guest_name}'s reservation for Room ${b.room_number} will be cancelled and the room freed for those dates.`,
@@ -122,7 +125,7 @@ export default function BookingsListTab({ onChanged, readOnly }: BookingsListTab
                   {!readOnly && (
                     <TableCell>
                       <div className="flex gap-0.5">
-                        {b.status === 'confirmed' && <Button size="sm" variant="ghost" title="Check in" onClick={() => handleCheckIn(b.id)}><LogIn size={16} className="text-green-600" /></Button>}
+                        {b.status === 'confirmed' && <Button size="sm" variant="ghost" title="Check in" disabled={isBusy(`checkin:${b.id}`)} onClick={() => handleCheckIn(b.id)}>{isBusy(`checkin:${b.id}`) ? <Loader2 size={16} className="animate-spin" /> : <LogIn size={16} className="text-green-600" />}</Button>}
                         {b.status === 'checked_in' && b.nature_of_duty !== 'hra' && (
                           <Button size="sm" variant="ghost" title="Send to Clerk Desk to bill"
                             onClick={() => navigate('/clerk-desk')}>

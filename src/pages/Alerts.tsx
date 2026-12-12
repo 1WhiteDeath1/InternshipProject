@@ -14,7 +14,7 @@ import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import {
   Bell, AlertTriangle, CheckCircle, ShieldAlert, RotateCw,
-  ClipboardCheck, CheckCircle2, XCircle, FileEdit, UtensilsCrossed,
+  ClipboardCheck, CheckCircle2, XCircle, FileEdit, UtensilsCrossed, Loader2
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
@@ -23,6 +23,7 @@ import { AnomalyMiniChart, type AnomalyDetail } from '@/components/AnomalyMiniCh
 import {
   Bar, BarChart, ResponsiveContainer, XAxis, YAxis, Tooltip, Cell,
 } from 'recharts';
+import { useBusy } from '@/hooks/useBusy';
 
 interface AlertRow {
   id: number;
@@ -95,17 +96,19 @@ function AlertsTab() {
 
   useEffect(() => { queueMicrotask(() => { fetchAlerts(); fetchUnread(); }); }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleAcknowledge = async (id: number) => {
+  const { isBusy, run } = useBusy();
+
+  const handleAcknowledge = (id: number) => run(`ack:${id}`, async () => {
     try { await api.post(`/alerts/${id}/acknowledge`); toast.success('Acknowledged'); fetchAlerts(); fetchUnread(); } catch { toast.error('Failed to acknowledge alert'); }
-  };
+  });
 
-  const handleResolve = async (id: number) => {
+  const handleResolve = (id: number) => run(`resolve:${id}`, async () => {
     try { await api.post(`/alerts/${id}/resolve`); toast.success('Resolved'); fetchAlerts(); fetchUnread(); } catch { toast.error('Failed to resolve alert'); }
-  };
+  });
 
-  const runChecks = async () => {
+  const runChecks = () => run('checks', async () => {
     try { await api.post('/alerts/run-checks'); toast.success('Alert checks completed'); fetchAlerts(); fetchUnread(); } catch { toast.error('Failed to run checks'); }
-  };
+  });
 
   // By-severity breakdown, computed client-side from the already-fetched
   // list - a quick "where's the heat" glance to sit next to the status
@@ -132,7 +135,7 @@ function AlertsTab() {
             {moduleOptions.map(m => <option key={m} value={m} className="capitalize">{m}</option>)}
           </select>
           <DateRangeFilter value={range} onChange={setRange} />
-          <Button variant="outline" onClick={runChecks}><RotateCw size={16} className="mr-1" /> Run Checks</Button>
+          <Button variant="outline" onClick={runChecks} disabled={isBusy('checks')}><RotateCw size={16} className={`mr-1 ${isBusy('checks') ? 'animate-spin' : ''}`} /> {isBusy('checks') ? 'Checking…' : 'Run Checks'}</Button>
         </div>
       </div>
 
@@ -193,8 +196,8 @@ function AlertsTab() {
                   <TableCell className="text-sm text-muted-foreground">{new Date(alert.created_at).toLocaleString()}</TableCell>
                   <TableCell>
                     <div className="flex gap-1" onClick={e => e.stopPropagation()}>
-                      {alert.status === 'new' && <Button size="sm" variant="ghost" onClick={() => handleAcknowledge(alert.id)}><CheckCircle size={16} className="text-blue-600" /></Button>}
-                      {alert.status !== 'resolved' && <Button size="sm" variant="ghost" onClick={() => handleResolve(alert.id)}><ShieldAlert size={16} className="text-green-600" /></Button>}
+                      {alert.status === 'new' && <Button size="sm" variant="ghost" disabled={isBusy(`ack:${alert.id}`)} onClick={() => handleAcknowledge(alert.id)}>{isBusy(`ack:${alert.id}`) ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle size={16} className="text-blue-600" />}</Button>}
+                      {alert.status !== 'resolved' && <Button size="sm" variant="ghost" disabled={isBusy(`resolve:${alert.id}`)} onClick={() => handleResolve(alert.id)}>{isBusy(`resolve:${alert.id}`) ? <Loader2 size={16} className="animate-spin" /> : <ShieldAlert size={16} className="text-green-600" />}</Button>}
                     </div>
                   </TableCell>
                 </TableRow>

@@ -15,6 +15,7 @@ import { DishBreakdownDialog } from '@/components/DishBreakdownDialog';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { SpecialOrderDialog, type SpecialOrderPreset } from '@/components/SpecialOrderDialog';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 /* Charges = what used to be two tabs, "Mess Charges Overview" and
    "Departures". Departures was never a different dataset - it's this same
@@ -118,16 +119,18 @@ export function ChargesTab() {
   const departingCount = rows.filter(r => r.is_departing).length;
   const needsSignoff = rows.filter(r => r.is_departing && !r.kitchen_finalized_by_name).length;
 
-  const handleSaveGasRate = async () => {
+  const { isBusy, run } = useBusy();
+
+  const handleSaveGasRate = () => run('rates', async () => {
     const percentage = Number(gasRateInput);
     try {
       await api.put('/kitchen/gas-rate', { percentage });
       const misc = Number(miscInput);
       if (misc !== miscRate) await api.put('/kitchen/misc-rate', { percentage: misc });
       toast.success('Rates updated');
-      fetchGasRate();
+      await fetchGasRate();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update the rate')); }
-  };
+  });
 
   const confirmSaveRates = () => {
     const gas = Number(gasRateInput);
@@ -143,13 +146,13 @@ export function ChargesTab() {
 
   // One hand-off action for the whole kitchen: the same call as the Orders
   // tab's "Send bill to clerk" (it refuses while orders are still open).
-  const handleSendToClerk = async (bookingId: number) => {
+  const handleSendToClerk = (bookingId: number) => run(`send:${bookingId}`, async () => {
     try {
       await api.post(`/kitchen/desk/room/${bookingId}/send-to-clerk`, {});
       toast.success('Food bill sent to the clerk');
       fetchAll();
     } catch (err) { toast.error(getErrorMessage(err, 'Could not send the bill')); }
-  };
+  });
 
   const openSpecial = (r: OverviewRow) => {
     setSpecialPreset({ consumer_kind: r.consumer_type, consumer_id: r.consumer_id });
@@ -251,9 +254,9 @@ export function ChargesTab() {
                           <Button size="sm" variant="ghost" onClick={() => setBreakdownTarget(r)}>Breakdown</Button>
                         )}
                         {r.is_departing && (
-                          <Button size="sm" disabled={!!r.kitchen_finalized_by_name} onClick={() => handleSendToClerk(r.consumer_id)}
+                          <Button size="sm" disabled={!!r.kitchen_finalized_by_name || isBusy(`send:${r.consumer_id}`)} onClick={() => handleSendToClerk(r.consumer_id)}
                             title={r.kitchen_finalized_by_name ? `Sent by ${r.kitchen_finalized_by_name}` : ''}>
-                            {r.kitchen_finalized_by_name ? 'Sent to clerk ✓' : 'Send bill to clerk'}
+                            {r.kitchen_finalized_by_name ? 'Sent to clerk ✓' : isBusy(`send:${r.consumer_id}`) ? 'Sending…' : 'Send bill to clerk'}
                           </Button>
                         )}
                       </div>
@@ -294,7 +297,7 @@ export function ChargesTab() {
                     <Input type="number" min={0} max={100} disabled={!canEditRates}
                       value={miscInput} onChange={e => setMiscInput(e.target.value.replace(/^0+(?=\d)/, ''))} /></div>
                 </div>
-                {canEditRates && <Button size="sm" onClick={confirmSaveRates}>Save rates</Button>}
+                {canEditRates && <Button size="sm" onClick={confirmSaveRates} disabled={isBusy('rates')}>{isBusy('rates') ? 'Saving…' : 'Save rates'}</Button>}
               </CardContent>
             </Card>
           )}

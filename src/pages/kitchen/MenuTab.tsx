@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner';
 import { Plus, ClipboardList } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
+import { useBusy } from '@/hooks/useBusy';
 
 /* The editable menu: Kitchen NCO proposes, Manager approves. Policy work
    done occasionally, not per-service - which is why it sits behind its own
@@ -32,14 +33,15 @@ export function MenuTab() {
   const { user } = useAuth();
   const canPropose = hasPermission(user, 'menu', 'create') || hasPermission(user, 'menu', 'edit');
   const canKitchenEdit = hasPermission(user, 'kitchen', 'edit');
+  const { isBusy, run } = useBusy();
   // Cooked or not decides gas (10% on cooked food only) - not a price
   // change, so it's a direct one-tap toggle, no Manager approval.
-  const toggleCooked = async (m: MenuItem) => {
+  const toggleCooked = (m: MenuItem) => run(`cooked:${m.id}`, async () => {
     try {
       await api.put(`/kitchen/menu/${m.id}/cooked`, { is_cooked: !m.is_cooked });
       setItems(list => list.map(x => x.id === m.id ? { ...x, is_cooked: !m.is_cooked } : x));
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update')); }
-  };
+  });
 
   const [items, setItems] = useState<MenuItem[]>([]);
   const [requests, setRequests] = useState<MenuEditRequest[]>([]);
@@ -71,7 +73,7 @@ export function MenuTab() {
     setDialogOpen(true);
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = () => run('submit', async () => {
     if (!form.name.trim()) { toast.error('Dish name is required'); return; }
     const body = {
       name: form.name, price: form.price, meal_type: form.meal_type,
@@ -88,7 +90,7 @@ export function MenuTab() {
       setDialogOpen(false);
       fetchRequests();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to submit')); }
-  };
+  });
 
   const shown = items.filter(m => mealFilter === 'all' || m.meal_type === mealFilter);
   const statusBadge = (s: string) => {
@@ -140,9 +142,9 @@ export function MenuTab() {
                   <TableCell className="font-medium">{m.name}</TableCell>
                   <TableCell className="font-mono">{formatCurrency(m.price)}</TableCell>
                   <TableCell>
-                    <button type="button" disabled={!canKitchenEdit} onClick={e => { e.stopPropagation(); toggleCooked(m); }}
+                    <button type="button" disabled={!canKitchenEdit || isBusy(`cooked:${m.id}`)} onClick={e => { e.stopPropagation(); toggleCooked(m); }}
                       className={`rounded-full px-2 py-0.5 text-xs font-medium ${m.is_cooked ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200' : 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200'} ${canKitchenEdit ? 'hover:opacity-80' : 'cursor-default'}`}>
-                      {m.is_cooked ? 'Cooked' : 'Not cooked'}
+                      {isBusy(`cooked:${m.id}`) ? 'Saving…' : m.is_cooked ? 'Cooked' : 'Not cooked'}
                     </button>
                   </TableCell>
                   {canPropose && (
@@ -183,7 +185,7 @@ export function MenuTab() {
               <Input type="number" min={0} value={form.price} onChange={e => setForm({ ...form, price: Number(e.target.value) })} />
             </div>
             <Textarea placeholder="Reason (optional)" value={form.reason} onChange={e => setForm({ ...form, reason: e.target.value })} />
-            <Button onClick={handleSubmit} className="w-full">Submit for Manager Approval</Button>
+            <Button onClick={handleSubmit} disabled={isBusy('submit')} className="w-full">{isBusy('submit') ? 'Saving…' : 'Submit for Manager Approval'}</Button>
           </div>
         </DialogContent>
       </Dialog>

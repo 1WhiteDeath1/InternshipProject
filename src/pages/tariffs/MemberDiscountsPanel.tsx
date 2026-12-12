@@ -53,6 +53,7 @@ export default function MemberDiscountsPanel() {
       toast.error('Discount must be between 0 and 100');
       return;
     }
+    if (savingId === member.id) return; // Enter reaches this while the button is disabled
     setSavingId(member.id);
     try {
       await api.put(`/members/${member.id}`, { custom_discount_rate: rate });

@@ -4,7 +4,7 @@ import api, { getErrorMessage } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { toast } from 'sonner';
-import { Sparkles, Wrench } from 'lucide-react';
+import { Sparkles, Wrench, Loader2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import {
   todayISO, addDays,
@@ -17,6 +17,7 @@ import { RoomBookingForm } from './RoomBookingForm';
 import { RoomMaintenanceDialog } from './RoomMaintenanceDialog';
 import { RoomCalendarMini } from './RoomCalendarMini';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 export interface InitialBooking {
   check_in: string;
@@ -86,6 +87,7 @@ export default function RoomSection({ roomId, open, onClose, onChanged, members,
   const [attendants, setAttendants] = useState<AttendantOption[]>([]);
   const [arrivalAttendantId, setArrivalAttendantId] = useState('');
   const [roomChargesTotal, setRoomChargesTotal] = useState(0);
+  const { isBusy, run } = useBusy();
 
   const firstBookingFieldRef = useRef<HTMLButtonElement>(null);
   const issueFieldRef = useRef<HTMLInputElement>(null);
@@ -216,10 +218,10 @@ export default function RoomSection({ roomId, open, onClose, onChanged, members,
   const roomReady = !!room && room.status !== 'maintenance' && (room.housekeeping_status || 'clean') === 'clean';
   const effectiveCheckInNow = form.check_in_now && form.check_in === today && roomFreeToday && roomReady;
 
-  const act = async (fn: () => Promise<unknown>, okMsg: string) => {
+  const act = (fn: () => Promise<unknown>, okMsg: string) => run('room', async () => {
     try { await fn(); toast.success(okMsg); await reloadCalendar(); onChanged(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
+  });
 
   const openExtend = () => {
     if (!current) return;
@@ -377,7 +379,8 @@ export default function RoomSection({ roomId, open, onClose, onChanged, members,
                   </div>
                 </div>
                 <Button size="sm" className="bg-gray-700 hover:bg-gray-800 text-white shrink-0"
-                  onClick={() => act(() => api.put(`/bookings/rooms/${room.id}`, { status: 'vacant' }), 'Room back in service')}>
+                  disabled={isBusy('room')} onClick={() => act(() => api.put(`/bookings/rooms/${room.id}`, { status: 'vacant' }), 'Room back in service')}>
+                  {isBusy('room') && <Loader2 size={14} className="mr-1 animate-spin" />}
                   End Maintenance
                 </Button>
               </div>
@@ -393,13 +396,15 @@ export default function RoomSection({ roomId, open, onClose, onChanged, members,
                 </div>
                 {room.housekeeping_status === 'dirty' && (
                   <Button size="sm" className="bg-amber-600 hover:bg-amber-700 text-white shrink-0"
-                    onClick={() => act(() => api.put(`/bookings/rooms/${room.id}/housekeeping`, { status: 'cleaning' }), 'Cleaning started')}>
+                    disabled={isBusy('room')} onClick={() => act(() => api.put(`/bookings/rooms/${room.id}/housekeeping`, { status: 'cleaning' }), 'Cleaning started')}>
+                    {isBusy('room') && <Loader2 size={14} className="mr-1 animate-spin" />}
                     Start Cleaning
                   </Button>
                 )}
                 {room.housekeeping_status === 'cleaning' && (
                   <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
-                    onClick={() => act(() => api.put(`/bookings/rooms/${room.id}/housekeeping`, { status: 'clean' }), 'Room marked clean')}>
+                    disabled={isBusy('room')} onClick={() => act(() => api.put(`/bookings/rooms/${room.id}/housekeeping`, { status: 'clean' }), 'Room marked clean')}>
+                    {isBusy('room') && <Loader2 size={14} className="mr-1 animate-spin" />}
                     Mark Clean
                   </Button>
                 )}

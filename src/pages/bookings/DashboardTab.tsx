@@ -4,12 +4,13 @@ import api, { getErrorMessage } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { toast } from 'sonner';
-import { LogIn, LogOut, Sparkles, MessageSquare, Copy, Check, RefreshCw, TimerOff, ChevronLeft, ChevronRight, ClipboardCheck, ChefHat } from 'lucide-react';
+import { LogIn, LogOut, Sparkles, MessageSquare, Copy, Check, RefreshCw, TimerOff, ChevronLeft, ChevronRight, ClipboardCheck, ChefHat, Loader2 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { formatCurrency } from '@/lib/currency';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { RoomStatusDonut } from '@/components/RoomStatusDonut';
 import { type OccupancyData, type SmsOutboxItem, type CalendarMonthSummary } from './shared';
+import { useBusy } from '@/hooks/useBusy';
 
 interface DashboardTabProps {
   onOpenRoom: (roomId: number) => void;
@@ -108,10 +109,12 @@ export default function DashboardTab({ onOpenRoom, onChanged }: DashboardTabProp
 
   const refresh = useCallback(() => { fetchOccupancy(); fetchSmsOutbox(); onChanged(); }, [fetchOccupancy, fetchSmsOutbox, onChanged]);
 
-  const handleCheckIn = async (id: number) => {
+  const { isBusy, run } = useBusy();
+
+  const handleCheckIn = (id: number) => run(`checkin:${id}`, async () => {
     try { await api.post(`/bookings/${id}/check-in`); toast.success('Checked in'); refresh(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
+  });
   const handleVoidExpired = (bookingId: number, guestName: string) => setConfirm({
     title: 'Void this booking?',
     description: `${guestName} did not arrive by the deadline. Voiding frees the room for tonight.`,
@@ -128,22 +131,22 @@ export default function DashboardTab({ onOpenRoom, onChanged }: DashboardTabProp
       setTimeout(() => setCopiedSmsId(null), 2000);
     } catch { toast.error('Copy failed - select the text manually'); }
   };
-  const handleFinalizeBooking = async (bookingId: number) => {
+  const handleFinalizeBooking = (bookingId: number) => run(`final:${bookingId}`, async () => {
     try { await api.post(`/bookings/${bookingId}/finalize`); toast.success('Marked room/attendant side final'); refresh(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed to finalize')); }
-  };
-  const handleMarkSmsSent = async (id: number) => {
+  });
+  const handleMarkSmsSent = (id: number) => run(`sent:${id}`, async () => {
     try { await api.post(`/bookings/sms/${id}/mark-sent`); toast.success('Marked sent'); fetchSmsOutbox(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
-  const handleRetrySms = async (id: number) => {
+  });
+  const handleRetrySms = (id: number) => run(`retry:${id}`, async () => {
     try {
       const res = await api.post(`/bookings/sms/${id}/retry`);
       if (res.data.status === 'sent') toast.success('SMS sent via gateway');
       else toast.error(res.data.error || 'Gateway send failed');
       fetchSmsOutbox();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
+  });
 
   const overdueCount = occupancy?.departures.filter(d => d.overdue).length ?? 0;
 
@@ -182,7 +185,7 @@ export default function DashboardTab({ onOpenRoom, onChanged }: DashboardTabProp
                       <TimerOff size={17} className="text-red-500" />
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" title="Check in" onClick={() => handleCheckIn(a.booking_id)}><LogIn size={17} className="text-green-600" /></Button>
+                  <Button size="sm" variant="ghost" title="Check in" disabled={isBusy(`checkin:${a.booking_id}`)} onClick={() => handleCheckIn(a.booking_id)}>{isBusy(`checkin:${a.booking_id}`) ? <Loader2 size={17} className="animate-spin" /> : <LogIn size={17} className="text-green-600" />}</Button>
                 </span>
               </div>
             ))}
@@ -211,8 +214,8 @@ export default function DashboardTab({ onOpenRoom, onChanged }: DashboardTabProp
                   <span className="flex items-center shrink-0">
                     <Button size="sm" variant="ghost"
                       title={d.booking_finalized_by_name ? `Finalized by ${d.booking_finalized_by_name}` : 'Mark room/attendant side final'}
-                      disabled={!!d.booking_finalized_by_name} onClick={() => handleFinalizeBooking(d.booking_id)}>
-                      <ClipboardCheck size={17} className={d.booking_finalized_by_name ? 'text-emerald-600' : 'text-muted-foreground'} />
+                      disabled={!!d.booking_finalized_by_name || isBusy(`final:${d.booking_id}`)} onClick={() => handleFinalizeBooking(d.booking_id)}>
+                      {isBusy(`final:${d.booking_id}`) ? <Loader2 size={17} className="animate-spin" /> : <ClipboardCheck size={17} className={d.booking_finalized_by_name ? 'text-emerald-600' : 'text-muted-foreground'} />}
                     </Button>
                     <Button size="sm" variant="ghost" title="Send to Clerk Desk to bill"
                       onClick={() => navigate('/clerk-desk')}>
@@ -272,8 +275,8 @@ export default function DashboardTab({ onOpenRoom, onChanged }: DashboardTabProp
                   <Button size="sm" variant="ghost" title="Copy message text" onClick={() => handleCopySms(m)}>
                     {copiedSmsId === m.id ? <Check size={16} className="text-green-600" /> : <Copy size={16} />}
                   </Button>
-                  <Button size="sm" variant="ghost" title="Retry via SMS gateway" onClick={() => handleRetrySms(m.id)}><RefreshCw size={16} className="text-blue-600" /></Button>
-                  <Button size="sm" variant="ghost" title="Mark as sent (sent manually from a phone)" onClick={() => handleMarkSmsSent(m.id)}><Check size={16} className="text-green-600" /></Button>
+                  <Button size="sm" variant="ghost" title="Retry via SMS gateway" disabled={isBusy(`retry:${m.id}`)} onClick={() => handleRetrySms(m.id)}><RefreshCw size={16} className={`text-blue-600 ${isBusy(`retry:${m.id}`) ? 'animate-spin' : ''}`} /></Button>
+                  <Button size="sm" variant="ghost" title="Mark as sent (sent manually from a phone)" disabled={isBusy(`sent:${m.id}`)} onClick={() => handleMarkSmsSent(m.id)}>{isBusy(`sent:${m.id}`) ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} className="text-green-600" />}</Button>
                 </span>
               </div>
             ))}

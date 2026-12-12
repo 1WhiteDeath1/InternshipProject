@@ -79,11 +79,13 @@ export function EventMenuEditor({ event, canEdit, onChanged }: {
   ).then(() => setPickId(0));
 
   const addDish = () => {
+    if (busy) return; // Enter reaches this while the button is disabled
     if (!dish.name.trim() || dish.price === '') { toast.error('Enter the dish and its price per head'); return; }
     run(() => api.post(`/events/${event.id}/menu-items`, { dish_name: dish.name.trim(), estimated_price: Number(dish.price), per_head: true }))
       .then(() => setDish({ name: '', price: '' }));
   };
   const addExtra = () => {
+    if (busy) return;
     if (!extra.name.trim() || extra.price === '' || !Number(extra.qty)) { toast.error('Enter the item, its price and quantity'); return; }
     run(() => api.post(`/events/${event.id}/menu-items`, { dish_name: extra.name.trim(), estimated_price: Number(extra.price), quantity: Number(extra.qty), per_head: false }))
       .then(() => setExtra({ name: '', price: '', qty: '1' }));

@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { Search, Plus, UserPlus, Lock } from 'lucide-react';
+import { useBusy } from '@/hooks/useBusy';
 
 interface LookupResult {
   kind: 'member' | 'booking' | 'guest';
@@ -134,7 +135,9 @@ export function MealAttendanceOmnibar({
     return succeeded.length > 0;
   };
 
-  const addPerson = async (r: LookupResult) => {
+  const { run } = useBusy();
+
+  const addPerson = (r: LookupResult) => run(`add:${r.kind}-${r.id}`, async () => {
     const key = `${r.kind}-${r.id}`;
     setAdding(key);
     try {
@@ -148,9 +151,9 @@ export function MealAttendanceOmnibar({
       setAdding(null);
       inputRef.current?.focus();
     }
-  };
+  });
 
-  const addNewWalkIn = async () => {
+  const addNewWalkIn = () => run('newGuest', async () => {
     const name = q.trim();
     if (!name) return;
     setCreatingGuest(true);
@@ -164,7 +167,7 @@ export function MealAttendanceOmnibar({
       setCreatingGuest(false);
       inputRef.current?.focus();
     }
-  };
+  });
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== 'Enter') return;

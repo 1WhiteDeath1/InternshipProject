@@ -8,8 +8,9 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import { Search, Plus, Unlock, UserX } from 'lucide-react';
+import { Search, Plus, Unlock, UserX, Loader2 } from 'lucide-react';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 interface User {
   id: number;
@@ -44,19 +45,21 @@ export default function UsersPage() {
 
   useEffect(() => { queueMicrotask(() => { fetchUsers(); fetchRoles(); }); }, [search]);
 
-  const handleCreate = async () => {
+  const { isBusy, run } = useBusy();
+
+  const handleCreate = () => run('create', async () => {
     try {
       await api.post('/users', form);
       toast.success('User created');
       setDialogOpen(false);
       fetchUsers();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
+  });
 
-  const handleUnlock = async (id: number) => {
+  const handleUnlock = (id: number) => run(`unlock:${id}`, async () => {
     try { await api.post(`/users/${id}/unlock`); toast.success('User unlocked'); fetchUsers(); }
     catch { toast.error('Failed'); }
-  };
+  });
 
   const handleDelete = (u: User) => {
     setConfirmRequest({
@@ -99,7 +102,7 @@ export default function UsersPage() {
                 <option value="0">Select role</option>
                 {roles.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
               </select>
-              <Button onClick={handleCreate} className="w-full">Create User</Button>
+              <Button onClick={handleCreate} disabled={isBusy('create')} className="w-full">{isBusy('create') ? 'Saving…' : 'Create User'}</Button>
             </div>
           </DialogContent>
         </Dialog>
@@ -122,7 +125,7 @@ export default function UsersPage() {
                   <TableCell className="text-sm text-muted-foreground">{u.last_login ? new Date(u.last_login).toLocaleDateString() : 'Never'}</TableCell>
                   <TableCell>
                     <div className="flex gap-1">
-                      {u.status === 'locked' && <Button size="sm" variant="ghost" title="Unlock" onClick={() => handleUnlock(u.id)}><Unlock size={16} className="text-green-600" /></Button>}
+                      {u.status === 'locked' && <Button size="sm" variant="ghost" title="Unlock" disabled={isBusy(`unlock:${u.id}`)} onClick={() => handleUnlock(u.id)}>{isBusy(`unlock:${u.id}`) ? <Loader2 size={16} className="animate-spin" /> : <Unlock size={16} className="text-green-600" />}</Button>}
                       {u.status !== 'inactive' && u.id !== currentUser?.id && (
                         <Button size="sm" variant="ghost" title="Delete User" onClick={() => handleDelete(u)}><UserX size={16} className="text-red-600" /></Button>
                       )}

@@ -66,6 +66,7 @@ export default function GuestDiscountsPanel() {
       toast.error('Discount must be between 0 and 100');
       return;
     }
+    if (savingId === guest.id) return; // Enter reaches this while the button is disabled
     setSavingId(guest.id);
     try {
       await api.put(`/bookings/${guest.id}/discount`, { discount_rate: rate });

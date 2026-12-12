@@ -11,6 +11,7 @@ import { DateRangeFilter } from '@/components/DateRangeFilter';
 import { ALL_TIME, rangeQuery, type DateRange } from '@/lib/dateRange';
 import { toast } from 'sonner';
 import { Plus } from 'lucide-react';
+import { useBusy } from '@/hooks/useBusy';
 
 interface SecurityLog {
   event_type: string;
@@ -53,10 +54,12 @@ export default function Security() {
     return () => window.removeEventListener('incidents:changed', fetchIncidents);
   }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleCreate = async () => {
+  const { isBusy, run } = useBusy();
+
+  const handleCreate = () => run('create', async () => {
     try { await api.post('/security/incidents', form); toast.success('Incident reported'); setDialogOpen(false); fetchIncidents(); }
     catch { toast.error('Failed'); }
-  };
+  });
 
   const severityBadge = (sev: string) => {
     const colors: Record<string, string> = { low: 'bg-blue-100 text-blue-800', medium: 'bg-amber-100 text-amber-800', high: 'bg-orange-100 text-orange-800', critical: 'bg-red-100 text-red-800' };
@@ -78,7 +81,7 @@ export default function Security() {
               <select className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm" value={form.severity} onChange={e => setForm({...form, severity: e.target.value})}>
                 <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option>
               </select>
-              <Button onClick={handleCreate} className="w-full">Submit Report</Button>
+              <Button onClick={handleCreate} disabled={isBusy('create')} className="w-full">{isBusy('create') ? 'Saving…' : 'Submit Report'}</Button>
             </div>
           </DialogContent>
         </Dialog>

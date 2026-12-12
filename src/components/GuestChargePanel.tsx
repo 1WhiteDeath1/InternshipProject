@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Trash2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { ROOM_CHARGE_HEADS, MESS_CHARGE_HEADS, CUSTOM_CHARGE_HEAD, type BookingCharge } from '@/pages/bookings/shared';
+import { useBusy } from '@/hooks/useBusy';
 
 /** Where charges get logged as a guest incurs them (Clerk for room charges via
     the Billing page's quick action) - a running tally only, no invoice or
@@ -24,6 +25,7 @@ export function GuestChargePanel({ bookingId, isMess, title, onChanged, onTotals
   const [customLabel, setCustomLabel] = useState('');
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const { isBusy, run } = useBusy();
 
   const fetchCharges = useCallback(async () => {
     try { const res = await api.get(`/billing/bookings/${bookingId}/charges`); setCharges(res.data); }
@@ -32,7 +34,7 @@ export function GuestChargePanel({ bookingId, isMess, title, onChanged, onTotals
 
   useEffect(() => { queueMicrotask(() => { setLoading(true); fetchCharges().finally(() => setLoading(false)); }); }, [fetchCharges]);
 
-  const handleAdd = async () => {
+  const handleAdd = () => run('add', async () => {
     const label = head === CUSTOM_CHARGE_HEAD ? customLabel.trim() : head;
     const amt = Number(amount);
     if (!label) { toast.error('Enter a charge description'); return; }
@@ -45,7 +47,7 @@ export function GuestChargePanel({ bookingId, isMess, title, onChanged, onTotals
       fetchCharges();
       onChanged?.();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to add charge')); }
-  };
+  });
 
   const handleDelete = async (id: number) => {
     try { await api.delete(`/billing/charges/${id}`); toast.success('Charge removed'); fetchCharges(); onChanged?.(); }
@@ -89,7 +91,7 @@ export function GuestChargePanel({ bookingId, isMess, title, onChanged, onTotals
       <Input placeholder={head === 'Allied Charges' ? 'Reason / Description (required)' : 'Reason / Description (optional)'} className="h-9 text-xs" value={reason} onChange={e => setReason(e.target.value)} />
       <div className="flex gap-1.5">
         <Input type="number" min={1} placeholder="Rs" className="flex-1 h-9 text-xs" value={amount} onChange={e => setAmount(e.target.value.replace(/^0+(?=\d)/, ''))} />
-        <Button size="sm" className="h-9" onClick={handleAdd}>Add</Button>
+        <Button size="sm" className="h-9" onClick={handleAdd} disabled={isBusy('add')}>{isBusy('add') ? 'Saving…' : 'Add'}</Button>
       </div>
     </div>
   );

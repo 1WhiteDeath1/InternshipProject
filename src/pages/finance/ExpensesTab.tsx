@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { Plus, Trash2, FileText, Image as ImageIcon, Paperclip } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import type { PeriodRange, ExpenseSummary } from './shared';
+import { useBusy } from '@/hooks/useBusy';
 
 interface Expense {
   id: number; name: string; category: string; amount: number; expense_date: string; bill_reference_no: string | null;
@@ -72,13 +73,15 @@ export const ExpensesTab = forwardRef<ExpensesTabHandle, { range: PeriodRange; s
       finally { setSaving(false); }
     };
 
-    const remove = async () => {
+    const { isBusy, run } = useBusy();
+
+    const remove = () => run('remove', async () => {
       if (!removing || !removeReason.trim()) { toast.error('Give a reason'); return; }
       try {
         await api.delete(`/expenses/${removing.id}?reason=${encodeURIComponent(removeReason.trim())}`);
         toast.success('Expense removed'); setRemoving(null); setRemoveReason(''); load(); onChanged();
       } catch (err) { toast.error(getErrorMessage(err, 'Failed to remove expense')); }
-    };
+    });
 
     const onKey = (e: React.KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
     const cats = Array.from(new Set([...(summary?.items.map(s => s.category) || []), ...PRESETS]));
@@ -145,7 +148,7 @@ export const ExpensesTab = forwardRef<ExpensesTabHandle, { range: PeriodRange; s
           <DialogContent className="sm:max-w-sm">
             <DialogHeader><DialogTitle>Remove “{removing?.name}”?</DialogTitle></DialogHeader>
             <Input autoFocus placeholder="Reason (required)" value={removeReason} onChange={e => setRemoveReason(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') remove(); }} />
-            <div className="flex gap-2"><Button variant="destructive" className="flex-1" onClick={remove}>Remove</Button><Button variant="ghost" onClick={() => setRemoving(null)}>Cancel</Button></div>
+            <div className="flex gap-2"><Button variant="destructive" className="flex-1" disabled={isBusy('remove')} onClick={remove}>{isBusy('remove') ? 'Removing…' : 'Remove'}</Button><Button variant="ghost" onClick={() => setRemoving(null)}>Cancel</Button></div>
           </DialogContent>
         </Dialog>
       </div>

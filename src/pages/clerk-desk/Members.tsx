@@ -20,6 +20,7 @@ import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { Link } from 'react-router-dom';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { useClerkDesk, type MemberBill } from './context';
+import { useBusy } from '@/hooks/useBusy';
 
 // Member billing, merged in from the old standalone Mess Billing page (Clerk
 // now works this entirely from Clerk Desk). Clerk holds full mess_billing
@@ -92,6 +93,7 @@ export default function Members() {
   const [receiptPaymentId, setReceiptPaymentId] = useState<number | null>(null);
   const [sheetBillId, setSheetBillId] = useState<number | null>(null);
   const [generating, setGenerating] = useState(false);
+  const { isBusy, run } = useBusy();
 
   const canApprove = hasPermission(user, 'mess_billing', 'approve');
 
@@ -144,7 +146,7 @@ export default function Members() {
   // the Mess Billing page, not the old status-only "Mark as Paid" shortcut,
   // which never created a MessBillPayment and so had nothing for a receipt
   // to point at. Supports partial payments too.
-  const handleRecordPayment = async () => {
+  const handleRecordPayment = () => run('payment', async () => {
     if (!paymentBill || paymentAmount <= 0) { toast.error('Enter a valid payment amount'); return; }
     setBusyId(paymentBill.id);
     try {
@@ -156,7 +158,7 @@ export default function Members() {
       await afterAction();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to record payment')); }
     finally { setBusyId(null); }
-  };
+  });
 
   const handleGenerate = async () => {
     setGenerating(true);
@@ -205,7 +207,7 @@ export default function Members() {
     });
   };
 
-  const handleApplyDiscount = async () => {
+  const handleApplyDiscount = () => run('discount', async () => {
     if (!discountBill || !discountReason.trim()) { toast.error('A reason is required to apply a discount'); return; }
     try {
       await api.post(`/mess-billing/bills/${discountBill.id}/apply-discount`, { discount_rate: discountRate, reason: discountReason });
@@ -214,7 +216,7 @@ export default function Members() {
       setDiscountReason('');
       await afterAction();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to apply discount')); }
-  };
+  });
 
   const memberOf = (id: number) => members.find(m => m.id === id)?.full_name || `Member #${id}`;
 
@@ -403,7 +405,7 @@ export default function Members() {
                 <p className="text-xs text-muted-foreground">Reduces this member's dining (menu) charge only — room/HRA, extra sponsored meals and à la carte are unaffected.</p>
                 <div><Label>Discount Rate (%)</Label><Input type="number" min={0} max={100} value={discountRate} onChange={e => setDiscountRate(Number(e.target.value))} /></div>
                 <div><Label>Reason (required)</Label><Input value={discountReason} onChange={e => setDiscountReason(e.target.value)} placeholder="e.g. Hardship case, command directive" /></div>
-                <Button onClick={handleApplyDiscount} className="w-full">Apply Discount</Button>
+                <Button onClick={handleApplyDiscount} disabled={isBusy('discount')} className="w-full">{isBusy('discount') ? 'Applying…' : 'Apply Discount'}</Button>
               </div>
             )}
           </DialogContent>
@@ -419,7 +421,7 @@ export default function Members() {
                 Total: {formatCurrency(paymentBill.total_amount)} &middot; Paid: {formatCurrency(paymentBill.amount_paid || 0)}
               </p>
               <div><Label>Payment Amount</Label><Input type="number" min={0} value={paymentAmount || ''} onChange={e => setPaymentAmount(Number(e.target.value))} /></div>
-              <Button onClick={handleRecordPayment} className="w-full" disabled={busyId === paymentBill.id}>Record Payment</Button>
+              <Button onClick={handleRecordPayment} className="w-full" disabled={isBusy('payment') || busyId === paymentBill.id}>{isBusy('payment') ? 'Recording…' : 'Record Payment'}</Button>
             </div>
           )}
         </DialogContent>

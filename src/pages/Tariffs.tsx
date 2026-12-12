@@ -15,6 +15,7 @@ import { formatCurrency } from '@/lib/currency';
 import { RANKS, ROOM_TYPE_LABELS, RATE_CARD_CATEGORY_LABELS, selectClass } from './bookings/shared';
 import GuestDiscountsPanel from './tariffs/GuestDiscountsPanel';
 import MemberDiscountsPanel from './tariffs/MemberDiscountsPanel';
+import { useBusy } from '@/hooks/useBusy';
 
 interface TariffRate {
   id: number;
@@ -102,6 +103,7 @@ export default function Tariffs() {
 
   const [savingTariff, setSavingTariff] = useState(false);
   const [justSavedKey, setJustSavedKey] = useState<string | null>(null);
+  const { isBusy, run } = useBusy();
 
   const handleSave = async () => {
     setSavingTariff(true);
@@ -123,33 +125,33 @@ export default function Tariffs() {
     catch (err) { toast.error(getErrorMessage(err, 'Failed to remove tariff')); }
   };
 
-  const saveRoomRate = async (row: RoomRateRow) => {
+  const saveRoomRate = (row: RoomRateRow) => run(`room:${roomRateKey(row)}`, async () => {
     try {
       await api.put('/rate-card/room-rates', row);
       toast.success('Room rate saved');
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save room rate')); }
-  };
+  });
 
-  const saveDutyRate = async (row: DutyRateRow) => {
+  const saveDutyRate = (row: DutyRateRow) => run(`duty:${row.rank_band}`, async () => {
     try {
       await api.put('/rate-card/duty-rates', row);
       toast.success('Duty rate saved');
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save duty rate')); }
-  };
+  });
 
-  const saveHraRankRate = async (row: HraRankRateRow) => {
+  const saveHraRankRate = (row: HraRankRateRow) => run(`hra:${row.rank_band}`, async () => {
     try {
       await api.put('/rate-card/hra-rank-rates', row);
       toast.success('HRA rank rate saved');
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save HRA rate')); }
-  };
+  });
 
-  const saveUtilityRate = async (row: HraUtilityRateRow) => {
+  const saveUtilityRate = (row: HraUtilityRateRow) => run(`utility:${row.room_type}`, async () => {
     try {
       await api.put('/rate-card/hra-utility-rates', row);
       toast.success('Utility rate saved');
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save utility rate')); }
-  };
+  });
 
   const roomRateTotal = (r: RoomRateRow) => r.rent + r.electricity + r.generator + r.gas + r.internet;
 
@@ -203,7 +205,7 @@ export default function Tariffs() {
                       ))}
                       <TableCell className="font-mono">{formatCurrency(roomRateTotal(row))}</TableCell>
                       {canEditRates && (
-                        <TableCell><Button size="sm" onClick={() => saveRoomRate(row)}>Save</Button></TableCell>
+                        <TableCell><Button size="sm" disabled={isBusy(`room:${roomRateKey(row)}`)} onClick={() => saveRoomRate(row)}>{isBusy(`room:${roomRateKey(row)}`) ? 'Saving…' : 'Save'}</Button></TableCell>
                       )}
                     </TableRow>
                   ))}
@@ -238,7 +240,7 @@ export default function Tariffs() {
                         </TableCell>
                         <TableCell className="font-mono text-muted-foreground">{formatCurrency(row.da_amount * 1.5)}</TableCell>
                         {canEditRates && (
-                          <TableCell><Button size="sm" onClick={() => saveDutyRate(row)}>Save</Button></TableCell>
+                          <TableCell><Button size="sm" disabled={isBusy(`duty:${row.rank_band}`)} onClick={() => saveDutyRate(row)}>{isBusy(`duty:${row.rank_band}`) ? 'Saving…' : 'Save'}</Button></TableCell>
                         )}
                       </TableRow>
                     ))}
@@ -270,7 +272,7 @@ export default function Tariffs() {
                           ) : formatCurrency(row.monthly_amount)}
                         </TableCell>
                         {canEditRates && (
-                          <TableCell><Button size="sm" onClick={() => saveHraRankRate(row)}>Save</Button></TableCell>
+                          <TableCell><Button size="sm" disabled={isBusy(`hra:${row.rank_band}`)} onClick={() => saveHraRankRate(row)}>{isBusy(`hra:${row.rank_band}`) ? 'Saving…' : 'Save'}</Button></TableCell>
                         )}
                       </TableRow>
                     ))}
@@ -302,7 +304,7 @@ export default function Tariffs() {
                           ) : formatCurrency(row.monthly_amount)}
                         </TableCell>
                         {canEditRates && (
-                          <TableCell><Button size="sm" onClick={() => saveUtilityRate(row)}>Save</Button></TableCell>
+                          <TableCell><Button size="sm" disabled={isBusy(`utility:${row.room_type}`)} onClick={() => saveUtilityRate(row)}>{isBusy(`utility:${row.room_type}`) ? 'Saving…' : 'Save'}</Button></TableCell>
                         )}
                       </TableRow>
                     ))}

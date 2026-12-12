@@ -30,6 +30,7 @@ import {
   ResponsiveContainer, BarChart, Bar,
 } from 'recharts';
 import { ReceiptScanDialog } from '@/components/ReceiptScanDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 // ── Types ──
 
@@ -511,7 +512,9 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
     }
   };
 
-  const handleCreateItem = async () => {
+  const { isBusy, run } = useBusy();
+
+  const handleCreateItem = () => run('item', async () => {
     if (!newItemForm.name.trim() || !newItemForm.sku.trim() || !newItemForm.unit.trim() || !newItemForm.category_id) {
       toast.error('All fields are required');
       return;
@@ -526,9 +529,9 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
     } catch (err) {
       toast.error(getErrorMessage(err, 'Failed to create item'));
     }
-  };
+  });
 
-  const handleCreateVendor = async () => {
+  const handleCreateVendor = () => run('vendor', async () => {
     if (!newVendorName.trim()) {
       toast.error('Vendor name is required');
       return;
@@ -543,9 +546,9 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
     } catch (err) {
       toast.error(getErrorMessage(err, 'Failed to add vendor'));
     }
-  };
+  });
 
-  const handleUpdateVendor = async () => {
+  const handleUpdateVendor = () => run('vendorEdit', async () => {
     if (!vendorId || !editVendorName.trim()) {
       toast.error('Vendor name is required');
       return;
@@ -558,7 +561,7 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
     } catch (err) {
       toast.error(getErrorMessage(err, 'Failed to update vendor'));
     }
-  };
+  });
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -811,7 +814,7 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
                 </Select>
               </div>
             </div>
-            <Button onClick={handleCreateItem} className="w-full">Create Item</Button>
+            <Button onClick={handleCreateItem} disabled={isBusy('item')} className="w-full">{isBusy('item') ? 'Saving…' : 'Create Item'}</Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -832,7 +835,7 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
                 onKeyDown={e => { if (e.key === 'Enter') handleCreateVendor(); }}
               />
             </div>
-            <Button onClick={handleCreateVendor} className="w-full">Add Vendor</Button>
+            <Button onClick={handleCreateVendor} disabled={isBusy('vendor')} className="w-full">{isBusy('vendor') ? 'Saving…' : 'Add Vendor'}</Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -852,7 +855,7 @@ function IntakeTab({ prefillItemId, onPrefillConsumed, autoScan, onAutoScanConsu
                 onKeyDown={e => { if (e.key === 'Enter') handleUpdateVendor(); }}
               />
             </div>
-            <Button onClick={handleUpdateVendor} className="w-full">Save</Button>
+            <Button onClick={handleUpdateVendor} disabled={isBusy('vendorEdit')} className="w-full">{isBusy('vendorEdit') ? 'Saving…' : 'Save'}</Button>
           </div>
         </DialogContent>
       </Dialog>

@@ -7,11 +7,12 @@ import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import {
   Search, UserPlus, BedDouble, IdCard, Footprints, LogOut, Send, CheckCircle2, Flame, Leaf, Plus, Minus,
-  ChefHat, Check, X, History, Clock,
+  ChefHat, Check, X, History, Clock, Loader2
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { displayName } from '@/lib/names';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 /* The Kitchen's order desk - built for speed at the pass:
    1. pick the customer (type to search, ↑↓ Enter; "checking out" ones float to the top),
@@ -57,6 +58,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
   const [walkIn, setWalkIn] = useState({ name: '', phone: '' });
   const [historyOpen, setHistoryOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const { isBusy, run } = useBusy();
 
   const loadCustomers = useCallback(async () => {
     try { setCustomers((await api.get('/kitchen/desk/customers')).data); }
@@ -67,7 +69,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
     try { setDetail((await api.get(`/kitchen/desk/${c.kind}/${c.id}`)).data); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed to load orders')); }
   }, []);
-  const refresh = useCallback(() => { loadCustomers(); loadDetail(selected); }, [loadCustomers, loadDetail, selected]);
+  const refresh = useCallback(() => Promise.all([loadCustomers(), loadDetail(selected)]), [loadCustomers, loadDetail, selected]);
 
   useEffect(() => {
     queueMicrotask(() => { loadCustomers(); api.get('/kitchen/menu').then(r => setMenu(r.data)).catch(() => {}); });
@@ -100,7 +102,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
     else if (e.key === 'Enter' && visible[cursor]) { e.preventDefault(); pick(visible[cursor]); }
   };
 
-  const addWalkIn = async () => {
+  const addWalkIn = () => run('walkIn', async () => {
     if (!walkIn.name.trim()) { toast.error('Name of the diner?'); return; }
     try {
       const res = await api.post('/kitchen/walk-ins', { full_name: walkIn.name.trim(), phone: walkIn.phone.trim() || undefined });
@@ -108,7 +110,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
       await loadCustomers();
       setSelected({ kind: 'walk_in', id: res.data.id });
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to add walk-in')); }
-  };
+  });
 
   return (
     <div className="space-y-3">
@@ -140,7 +142,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
               <div className="flex gap-1.5">
                 <Input autoFocus className="h-8 text-sm" placeholder="Walk-in name" value={walkIn.name} onChange={e => setWalkIn({ ...walkIn, name: e.target.value })} onKeyDown={e => e.key === 'Enter' && addWalkIn()} />
                 <Input className="h-8 w-28 text-sm" placeholder="Phone" value={walkIn.phone} onChange={e => setWalkIn({ ...walkIn, phone: e.target.value })} onKeyDown={e => e.key === 'Enter' && addWalkIn()} />
-                <Button size="sm" className="h-8" onClick={addWalkIn}>Add</Button>
+                <Button size="sm" className="h-8" onClick={addWalkIn} disabled={isBusy('walkIn')}>{isBusy('walkIn') ? 'Saving…' : 'Add'}</Button>
               </div>
             ) : (
               <Button size="sm" variant="outline" className="w-full h-8" onClick={() => setWalkInOpen(true)}><UserPlus size={14} className="mr-1" /> New walk-in diner</Button>
@@ -192,7 +194,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
 }
 
 function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }: {
-  detail: Detail; menu: MenuItem[]; canOrder: boolean; canEdit: boolean; onChanged: () => void; onHistory: () => void;
+  detail: Detail; menu: MenuItem[]; canOrder: boolean; canEdit: boolean; onChanged: () => unknown; onHistory: () => void;
 }) {
   const c = detail.customer;
   const [dish, setDish] = useState('');
@@ -202,6 +204,7 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const priceRef = useRef<HTMLInputElement>(null);
+  const { isBusy, run } = useBusy();
   useEffect(() => { requestAnimationFrame(() => document.getElementById('dish-input')?.focus()); }, [c.kind, c.id]);
 
   const matches = useMemo(() => {
@@ -246,17 +249,18 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
     else if (e.key === '-') { e.preventDefault(); setQty(q => Math.max(1, q - 1)); }
   };
 
-  const act = async (o: Order, action: 'start-cooking' | 'complete' | 'cancel') => {
-    try { await api.post(`/kitchen/orders/${o.id}/${action}`); onChanged(); }
+  // Locks the whole card's buttons; the inner key marks which one shows the spinner.
+  const act = (o: Order, action: 'start-cooking' | 'complete' | 'cancel') => run(`order:${o.id}`, () => run(`order:${o.id}:${action}`, async () => {
+    try { await api.post(`/kitchen/orders/${o.id}/${action}`); await onChanged(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed to update order')); }
-  };
-  const send = async () => {
+  }));
+  const send = () => run('send', async () => {
     try {
       await api.post(`/kitchen/desk/${c.kind}/${c.id}/send-to-clerk`, {});
       toast.success(c.kind === 'member' ? 'This month\'s food bill sent to the clerk' : 'Food bill sent to the clerk');
-      onChanged();
+      await onChanged();
     } catch (err) { toast.error(getErrorMessage(err, 'Could not send')); }
-  };
+  });
 
   const open = detail.orders.filter(o => ['pending', 'late', 'prepared'].includes(o.status));
   const cooking = detail.orders.filter(o => o.status === 'cooking');
@@ -288,12 +292,12 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
           {canEdit && (detail.sent_at ? (
             <div className="rounded-lg border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300 text-xs flex flex-col justify-center">
               <span className="font-semibold flex items-center gap-1"><CheckCircle2 size={13} /> Sent to clerk</span>
-              <button type="button" className="text-left underline opacity-80" onClick={send}>send again</button>
+              <button type="button" className="text-left underline opacity-80 disabled:no-underline" disabled={isBusy('send')} onClick={send}>{isBusy('send') ? 'Sending…' : 'send again'}</button>
             </div>
           ) : (
-            <Button className={`h-auto ${c.checking_out ? 'bg-amber-600 hover:bg-amber-700' : ''}`} disabled={openCount > 0} onClick={send}
+            <Button className={`h-auto ${c.checking_out ? 'bg-amber-600 hover:bg-amber-700' : ''}`} disabled={openCount > 0 || isBusy('send')} onClick={send}
               title={openCount > 0 ? 'Finish or cancel the open orders first' : ''}>
-              <Send size={15} className="mr-1" /> Send bill to clerk
+              {isBusy('send') ? <Loader2 size={15} className="mr-1 animate-spin" /> : <Send size={15} className="mr-1" />} {isBusy('send') ? 'Sending…' : 'Send bill to clerk'}
             </Button>
           ))}
         </div>
@@ -361,9 +365,9 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
           {open.map(o => (
             <OrderCard key={o.id} o={o} actions={canEdit ? (
               <>
-                <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => act(o, 'start-cooking')}><Flame size={12} className="mr-1" />Cook</Button>
-                <Button size="sm" className="h-7 px-2 text-xs" onClick={() => act(o, 'complete')}><Check size={12} className="mr-1" />Served</Button>
-                <Button size="icon" variant="ghost" className="h-7 w-7" title="Cancel order" onClick={() => act(o, 'cancel')}><X size={13} /></Button>
+                <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={isBusy(`order:${o.id}`)} onClick={() => act(o, 'start-cooking')}>{isBusy(`order:${o.id}:start-cooking`) ? <Loader2 size={12} className="mr-1 animate-spin" /> : <Flame size={12} className="mr-1" />}Cook</Button>
+                <Button size="sm" className="h-7 px-2 text-xs" disabled={isBusy(`order:${o.id}`)} onClick={() => act(o, 'complete')}>{isBusy(`order:${o.id}:complete`) ? <Loader2 size={12} className="mr-1 animate-spin" /> : <Check size={12} className="mr-1" />}Served</Button>
+                <Button size="icon" variant="ghost" className="h-7 w-7" title="Cancel order" disabled={isBusy(`order:${o.id}`)} onClick={() => act(o, 'cancel')}>{isBusy(`order:${o.id}:cancel`) ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}</Button>
               </>
             ) : null} />
           ))}
@@ -372,8 +376,8 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
           {cooking.map(o => (
             <OrderCard key={o.id} o={o} actions={canEdit ? (
               <>
-                <Button size="sm" className="h-7 px-2 text-xs" onClick={() => act(o, 'complete')}><Check size={12} className="mr-1" />Served</Button>
-                <Button size="icon" variant="ghost" className="h-7 w-7" title="Cancel order" onClick={() => act(o, 'cancel')}><X size={13} /></Button>
+                <Button size="sm" className="h-7 px-2 text-xs" disabled={isBusy(`order:${o.id}`)} onClick={() => act(o, 'complete')}>{isBusy(`order:${o.id}:complete`) ? <Loader2 size={12} className="mr-1 animate-spin" /> : <Check size={12} className="mr-1" />}Served</Button>
+                <Button size="icon" variant="ghost" className="h-7 w-7" title="Cancel order" disabled={isBusy(`order:${o.id}`)} onClick={() => act(o, 'cancel')}>{isBusy(`order:${o.id}:cancel`) ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}</Button>
               </>
             ) : null} />
           ))}

@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import { Plus, Shield } from 'lucide-react';
+import { useBusy } from '@/hooks/useBusy';
 
 // Every permission module the backend checks (backend/migrations/access.py),
 // grouped like the sidebar. A custom role can only be given what's listed
@@ -48,14 +49,16 @@ export default function Roles() {
 
   useEffect(() => { queueMicrotask(() => fetchRoles()); }, []);
 
-  const handleCreate = async () => {
+  const { isBusy, run } = useBusy();
+
+  const handleCreate = () => run('create', async () => {
     try {
       await api.post('/roles', form);
       toast.success('Role created');
       setDialogOpen(false);
       fetchRoles();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
-  };
+  });
 
   const togglePerm = (module: string, action: string) => {
     const exists = form.permissions.find(p => p.module === module && p.action === action);
@@ -101,7 +104,7 @@ export default function Roles() {
                   ))}
                 </div>
               )}
-              <Button onClick={handleCreate} className="w-full">Create Role</Button>
+              <Button onClick={handleCreate} disabled={isBusy('create')} className="w-full">{isBusy('create') ? 'Saving…' : 'Create Role'}</Button>
             </div>
           </DialogContent>
         </Dialog>

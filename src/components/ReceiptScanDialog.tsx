@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { Camera, X, Upload, CheckCircle2, HelpCircle, AlertCircle, Loader2 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
+import { useBusy } from '@/hooks/useBusy';
 
 interface InventoryItemOption {
   id: number;
@@ -155,7 +156,9 @@ export function ReceiptScanDialog({
     setCreatingItemFor(localId);
   };
 
-  const handleCreateItemInline = async (localId: string) => {
+  const { isBusy, run } = useBusy();
+
+  const handleCreateItemInline = (localId: string) => run('item', async () => {
     if (!newItemForm.name.trim() || !newItemForm.sku.trim() || !newItemForm.unit.trim() || !newItemForm.category_id) {
       toast.error('Name, SKU, category, and unit are required');
       return;
@@ -171,7 +174,7 @@ export function ReceiptScanDialog({
     } catch (err) {
       toast.error(getErrorMessage(err, 'Failed to create item'));
     }
-  };
+  });
 
   const readyLines = lines.filter(l => l.matched_item_id && l.quantity && l.quantity > 0 && l.total_cost && l.total_cost > 0);
   const incompleteCount = lines.length - readyLines.length;
@@ -322,7 +325,7 @@ export function ReceiptScanDialog({
                             </SelectContent>
                           </Select>
                         </div>
-                        <Button size="sm" onClick={() => handleCreateItemInline(line.localId)} className="w-full">Create &amp; Use</Button>
+                        <Button size="sm" onClick={() => handleCreateItemInline(line.localId)} disabled={isBusy('item')} className="w-full">{isBusy('item') ? 'Saving…' : 'Create & Use'}</Button>
                       </div>
                     ) : (
                       <>

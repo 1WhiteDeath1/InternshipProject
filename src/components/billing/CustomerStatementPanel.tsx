@@ -16,6 +16,7 @@ import { SettlementDialog, type CustomerRef } from './SettlementDialog';
 import { ReceiptView } from './ReceiptView';
 import { PaymentReceiptView } from '@/components/BillPrint';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
+import { useBusy } from '@/hooks/useBusy';
 
 /* One customer's whole account - guest or member, same view: position at a
    glance, every bill (click a row to see what it's made of), every payment
@@ -80,13 +81,15 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
   };
   const toggle = (k: string) => setExpanded(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
-  const doVoid = async () => {
+  const { isBusy, run } = useBusy();
+
+  const doVoid = () => run('void', async () => {
     if (!voidBill || !voidReason.trim()) { toast.error('A reason is required'); return; }
     try {
       await api.post(`/billing/invoices/${voidBill.id}/void?reason=${encodeURIComponent(voidReason.trim())}`);
       toast.success(`${voidBill.number} voided`); setVoidBill(null); setVoidReason(''); refresh();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to void')); }
-  };
+  });
 
   // Payments, newest first, in one list whether they came through the
   // receipt flow or were recorded the old way.
@@ -236,7 +239,7 @@ export function CustomerStatementPanel({ customer, onChanged, onModalChange, com
         <DialogContent className="sm:max-w-sm">
           <DialogHeader><DialogTitle>Void {voidBill?.number}?</DialogTitle></DialogHeader>
           <Input placeholder="Reason (required)" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-          <div className="flex gap-2"><Button variant="destructive" className="flex-1" onClick={doVoid}>Void bill</Button><Button variant="ghost" onClick={() => setVoidBill(null)}>Cancel</Button></div>
+          <div className="flex gap-2"><Button variant="destructive" className="flex-1" disabled={isBusy('void')} onClick={doVoid}>{isBusy('void') ? 'Working…' : 'Void bill'}</Button><Button variant="ghost" onClick={() => setVoidBill(null)}>Cancel</Button></div>
         </DialogContent>
       </Dialog>
     </div>
