@@ -61,10 +61,18 @@ export function MealAttendanceOmnibar({
   const [creatingGuest, setCreatingGuest] = useState(false);
   const [selectedMeals, setSelectedMeals] = useState<string[]>([mealType]);
   const [focused, setFocused] = useState(false);
+  // Arrow-key highlight. null = untouched: the first match if there is one,
+  // otherwise nothing, so Enter alone can never create a guest.
+  const [cursor, setCursor] = useState<number | null>(null);
+  // Which search the listed results answer, so Enter never acts on an old list.
+  const [resultsFor, setResultsFor] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFutureDate = date > todayISO();
   const panelOpen = focused || q.trim().length > 0;
+  const listRef = useRef<HTMLDivElement>(null);
+  const fresh = resultsFor === `${date}|${mealType}|${q.trim()}`;
+  const active = cursor ?? (results.length > 0 ? 0 : -1);
 
   // Reset the meal selection to just the tab being viewed whenever it
   // changes, rather than carrying a stale multi-select across meals.
@@ -77,16 +85,24 @@ export function MealAttendanceOmnibar({
   // on focus too, before a single character is typed.
   useEffect(() => {
     if (!panelOpen) return;
+    let stale = false;
     const t = setTimeout(async () => {
       setSearching(true);
       try {
         const res = await api.get(`/attendance/lookup?q=${encodeURIComponent(q.trim())}&date=${date}&meal_type=${mealType}`);
+        if (stale) return;
         setResults(res.data);
+        setResultsFor(`${date}|${mealType}|${q.trim()}`);
+        setCursor(null);
       } catch (err) { toast.error(getErrorMessage(err, 'Search failed')); }
-      finally { setSearching(false); }
+      finally { if (!stale) setSearching(false); }
     }, 250);
-    return () => clearTimeout(t);
+    return () => { stale = true; clearTimeout(t); };
   }, [q, date, mealType, panelOpen]);
+
+  useEffect(() => {
+    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [cursor]);
 
   const handleFocus = () => {
     if (blurTimer.current) clearTimeout(blurTimer.current);
@@ -157,6 +173,7 @@ export function MealAttendanceOmnibar({
   const addNewWalkIn = () => run('newGuest', async () => {
     const name = q.trim();
     if (!name) return;
+    if (/^[\d\s]+$/.test(name)) { toast.error('A guest name can’t be only numbers'); return; }
     setCreatingGuest(true);
     try {
       const res = await api.post('/guests', { full_name: name });
@@ -170,11 +187,19 @@ export function MealAttendanceOmnibar({
     }
   });
 
+  const isAlreadyAdded = (r: LookupResult) =>
+    selectedMeals.length === 1 && (r.attendance_status === 'attended' || r.attendance_status === 'booked');
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
-    if (results.length > 0) addPerson(results[0]);
-    else if (q.trim().length >= 2) addNewWalkIn();
+    // An empty box, or a list still catching up with the typing, adds nobody.
+    if (!q.trim() || !fresh) return;
+    // With no matches the only row is "Add new guest", at index 0.
+    if (e.key === 'ArrowDown') setCursor(Math.min(active + 1, Math.max(results.length - 1, 0)));
+    else if (e.key === 'ArrowUp') setCursor(Math.max(active - 1, results.length > 0 ? 0 : -1));
+    else if (results.length === 0) { if (active === 0) addNewWalkIn(); }
+    else if (results[active] && !isAlreadyAdded(results[active])) addPerson(results[active]);
   };
 
   const allLocked = mealTypes.every(mt => lockedMeals[mt]);
@@ -213,7 +238,7 @@ export function MealAttendanceOmnibar({
               ref={inputRef}
               placeholder="Add anyone — type a name, or click to browse…"
               value={q}
-              onChange={e => setQ(e.target.value)}
+              onChange={e => { setQ(e.target.value); setCursor(null); }}
               onKeyDown={handleKeyDown}
               onFocus={handleFocus}
               onBlur={handleBlur}
@@ -225,16 +250,17 @@ export function MealAttendanceOmnibar({
             <p className="text-xs text-amber-600">Select at least one meal above to add someone.</p>
           )}
           {panelOpen && selectedMeals.length > 0 && (
-            <div className="space-y-1.5 max-h-72 overflow-y-auto">
+            <div ref={listRef} className="space-y-1.5 max-h-72 overflow-y-auto">
               {searching && <p className="text-sm text-muted-foreground px-1">{q.trim() ? 'Searching…' : 'Loading…'}</p>}
               {!searching && !q.trim() && results.length > 0 && (
                 <p className="text-xs text-muted-foreground px-1">All members &amp; guests — start typing to narrow down</p>
               )}
-              {results.map(r => {
+              {results.map((r, i) => {
                 const key = `${r.kind}-${r.id}`;
-                const already = selectedMeals.length === 1 && (r.attendance_status === 'attended' || r.attendance_status === 'booked');
+                const already = isAlreadyAdded(r);
+                const highlighted = fresh && !!q.trim() && i === active;
                 return (
-                  <div key={key} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 bg-card">
+                  <div key={key} data-active={highlighted} className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2 ${highlighted ? 'bg-muted border-primary' : 'bg-card'}`}>
                     <div>
                       <p className="text-sm font-medium">{r.name}</p>
                       <p className="text-xs text-muted-foreground">{r.sub_label || KIND_LABEL[r.kind]}</p>
@@ -250,14 +276,16 @@ export function MealAttendanceOmnibar({
                   </div>
                 );
               })}
-              {!searching && results.length === 0 && q.trim().length > 0 && (
+              {fresh && results.length === 0 && q.trim().length > 0 && (
                 <button
                   type="button"
                   disabled={creatingGuest}
                   onClick={addNewWalkIn}
-                  className="flex items-center gap-2 w-full rounded-md border border-dashed px-3 py-2 text-sm text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30 disabled:opacity-60"
+                  data-active={active === 0}
+                  className={`flex items-center gap-2 w-full rounded-md border border-dashed px-3 py-2 text-sm text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30 disabled:opacity-60 ${active === 0 ? 'bg-blue-50 border-blue-600 dark:bg-blue-950/30' : ''}`}
                 >
-                  <UserPlus size={16} /> {creatingGuest ? 'Adding…' : `Add "${q.trim()}" as a new guest`}
+                  <UserPlus size={16} /> {creatingGuest ? 'Adding…' : `Add new guest “${q.trim()}”`}
+                  {!creatingGuest && <span className="ml-auto text-xs text-muted-foreground">{active === 0 ? 'Enter to add' : 'Click, or ↓ then Enter'}</span>}
                 </button>
               )}
               {!searching && results.length === 0 && !q.trim() && (

@@ -199,7 +199,7 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
   const c = detail.customer;
   const [dish, setDish] = useState('');
   const [qty, setQty] = useState(1);
-  const [hi, setHi] = useState(0);
+  const [hi, setHi] = useState<number | null>(null);
   const [special, setSpecial] = useState<{ price: string; cooked: boolean } | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -221,7 +221,7 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
     try {
       await api.post('/kitchen/orders', { ...body, ...customerBody(), quantity_ordered: qty, is_ala_carte: true, notes: note.trim() || undefined });
       toast.success(`${qty > 1 ? `${qty} × ` : ''}${label} ordered`);
-      setDish(''); setQty(1); setSpecial(null); setNote(''); setHi(0);
+      setDish(''); setQty(1); setSpecial(null); setNote(''); setHi(null);
       onChanged();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to place order')); }
     finally {
@@ -237,16 +237,26 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
     if (!special?.price || isNaN(price)) { toast.error('Enter the price'); priceRef.current?.focus(); return; }
     place({ custom_name: dish.trim(), custom_price: price, is_cooked: special.cooked }, dish.trim());
   };
+  // Row the arrow keys are on; the special-order row is at matches.length. With
+  // nothing typed to match, no row is highlighted until the user arrows to it,
+  // so Enter alone can't open a special dish.
+  const active = hi ?? (matches.length > 0 ? 0 : -1);
+  const openSpecial = () => {
+    setSpecial(s => s ?? { price: '', cooked: true });
+    setTimeout(() => priceRef.current?.focus(), 20);
+  };
   const onDishKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setHi(i => Math.min(i + 1, matches.length)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(i => Math.max(i - 1, 0)); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setHi(Math.min(active + 1, matches.length)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(Math.max(active - 1, matches.length > 0 ? 0 : -1)); }
     else if (e.key === 'Enter') {
       e.preventDefault();
-      if (hi < matches.length && matches[hi]) addMenu(matches[hi]);
-      else if (dish.trim()) { setSpecial(s => s ?? { price: '', cooked: true }); setTimeout(() => priceRef.current?.focus(), 20); }
-    } else if (e.key === 'Escape') { setDish(''); setSpecial(null); }
-    else if (e.key === '+' ) { e.preventDefault(); setQty(q => q + 1); }
-    else if (e.key === '-') { e.preventDefault(); setQty(q => Math.max(1, q - 1)); }
+      if (special) priceRef.current?.focus();
+      else if (matches[active]) addMenu(matches[active]);
+      else if (active === matches.length && dish.trim()) openSpecial();
+    } else if (e.key === 'Escape') { setDish(''); setSpecial(null); setHi(null); }
+    // + and - change the quantity only while the box is empty; otherwise they type.
+    else if (e.key === '+' && !dish) { e.preventDefault(); setQty(q => q + 1); }
+    else if (e.key === '-' && !dish) { e.preventDefault(); setQty(q => Math.max(1, q - 1)); }
   };
 
   // Locks the whole card's buttons; the inner key marks which one shows the spinner.
@@ -315,20 +325,22 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
               <button type="button" className="px-2 h-9" onClick={() => setQty(q => q + 1)}><Plus size={14} /></button>
             </div>
             <div className="relative flex-1">
-              <Input id="dish-input" autoComplete="off" className="h-9" placeholder="Type a dish — Enter adds it · not on the menu? keep typing, Enter = special order"
-                value={dish} onChange={e => { setDish(e.target.value); setHi(0); if (!e.target.value) setSpecial(null); }} onKeyDown={onDishKey} disabled={busy} />
+              <Input id="dish-input" autoComplete="off" className="h-9" placeholder="Type a dish — Enter adds it · not on the menu? ↓ then Enter = special order"
+                value={dish} onChange={e => { setDish(e.target.value); setHi(null); if (!e.target.value) setSpecial(null); }} onKeyDown={onDishKey} disabled={busy} />
               {dish.trim() && !special && (
                 <div className="absolute z-20 mt-1 w-full rounded-md border border-border bg-popover shadow-lg overflow-hidden">
                   {matches.map((m, i) => (
                     <button key={m.id} type="button" onMouseEnter={() => setHi(i)} onClick={() => addMenu(m)}
-                      className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left ${i === hi ? 'bg-muted' : ''}`}>
+                      className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left ${i === active ? 'bg-muted' : ''}`}>
                       {m.is_cooked ? <Flame size={13} className="text-orange-500" /> : <Leaf size={13} className="text-green-600" />}
                       <span className="flex-1">{m.name}</span><span className="font-mono text-xs">{formatCurrency(m.price)}</span>
                     </button>
                   ))}
-                  <button type="button" onMouseEnter={() => setHi(matches.length)} onClick={() => { setSpecial({ price: '', cooked: true }); setTimeout(() => priceRef.current?.focus(), 20); }}
-                    className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left border-t border-border ${hi === matches.length ? 'bg-muted' : ''}`}>
-                    <Plus size={13} /> Special order: <b>“{dish.trim()}”</b> <span className="text-muted-foreground text-xs">(not on the menu)</span>
+                  <button type="button" onMouseEnter={() => setHi(matches.length)} onClick={openSpecial}
+                    className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left border-t border-border ${active === matches.length ? 'bg-muted' : ''}`}>
+                    <Plus size={13} className="shrink-0" />
+                    <span className="flex-1 min-w-0">Special order: <b>“{dish.trim()}”</b> <span className="text-muted-foreground text-xs">(not on the menu)</span></span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{active === matches.length ? '↵' : '↓ ↵'}</span>
                   </button>
                 </div>
               )}
