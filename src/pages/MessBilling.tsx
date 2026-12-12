@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/useAuth';
@@ -20,6 +20,7 @@ import { MasterBillView } from '@/components/MasterBillView';
 import { PaymentReceiptView } from '@/components/BillPrint';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { useBusy } from '@/hooks/useBusy';
+import { lastCompleteMonth, unfinishedMonthNote } from '@/lib/billingPeriod';
 
 interface MessBill {
   id: number;
@@ -64,8 +65,10 @@ export default function MessBilling() {
   const { user } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const [month, setMonth] = useState(today.getMonth() + 1);
-  const [year, setYear] = useState(today.getFullYear());
+  const [month, setMonth] = useState(() => lastCompleteMonth().month);
+  const [year, setYear] = useState(() => lastCompleteMonth().year);
+  const monthRef = useRef<HTMLSelectElement>(null);
+  const monthNote = unfinishedMonthNote(month, year);
   const [bills, setBills] = useState<MessBill[]>([]);
   const [billCount, setBillCount] = useState(0); // all bills this month, loaded or not
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
@@ -127,31 +130,27 @@ export default function MessBilling() {
   });
 
   const confirmGenerate = () => {
-    const now = new Date();
-    const unfinished = year === now.getFullYear() && month === now.getMonth() + 1;
     const monthName = new Date(year, month - 1).toLocaleString('en-GB', { month: 'long' });
     setConfirm({
       title: `Generate mess bills for ${monthName} ${year}?`,
-      description: unfinished
-        ? `This month isn't over, so bills will only cover 1 to ${now.getDate()} ${monthName.slice(0, 3)}.`
-        : 'Draft and part-paid bills are created or recalculated. Issued and fully paid bills are skipped.',
+      description: monthNote ?? 'Draft and part-paid bills are created or recalculated. Issued and fully paid bills are skipped.',
       confirmLabel: 'Generate bills',
       onConfirm: () => { handleGenerate(); },
     });
   };
 
-  // The global "Generate Bills" shortcut (Layout.tsx) deep-links here with
-  // navigation state - consume it once (for the current month/year already
-  // loaded above), then clear the state so a back-navigation or remount
-  // doesn't regenerate.
-  useEffect(() => { queueMicrotask(() => {
-    const state = location.state as { autoGenerate?: boolean } | null;
-    if (state?.autoGenerate) {
-      confirmGenerate();
+  // The header "Generate Bills" shortcut (Layout.tsx) lands here: point the user
+  // at the month picker and leave generating to the button, so bills are never
+  // created without a month being chosen. The short delay lets the mobile menu
+  // hand focus back to its trigger first.
+  useEffect(() => {
+    if (!(location.state as { focusMonth?: boolean } | null)?.focusMonth) return;
+    const t = setTimeout(() => {
+      monthRef.current?.focus();
       navigate(location.pathname, { replace: true, state: null });
-    }
-  }); // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.state]);
+    }, 100);
+    return () => clearTimeout(t);
+  }, [location.state, location.pathname, navigate]);
 
   const handleIssueAll = () => run('issueAll', async () => {
     try {
@@ -237,7 +236,7 @@ export default function MessBilling() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2"><Wallet size={24} /> Mess Billing</h1>
         <div className="flex items-center gap-2">
-          <select className="h-10 rounded-md border border-input bg-background px-3 text-sm" value={month} onChange={e => setMonth(Number(e.target.value))}>
+          <select ref={monthRef} aria-label="Billing month" className="h-10 rounded-md border border-input bg-background px-3 text-sm focus:ring-2 focus:ring-ring" value={month} onChange={e => setMonth(Number(e.target.value))}>
             {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{new Date(2000, m - 1).toLocaleString('default', { month: 'long' })}</option>)}
           </select>
           <Input type="number" className="w-24" value={year} onChange={e => setYear(Number(e.target.value))} />
@@ -250,6 +249,8 @@ export default function MessBilling() {
           </Button>
         </div>
       </div>
+
+      {monthNote && <p role="status" className="text-sm text-amber-600">{monthNote}</p>}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Total Billed</p><p className="text-xl font-bold">{formatCurrency(totalBilled)}</p></CardContent></Card>

@@ -226,7 +226,7 @@ export default function Layout() {
     member: () => setQuickMemberOpen(true),
     incident: () => setQuickIncidentOpen(true),
     alacarte: () => navigate('/kitchen', { state: { openSpecialOrder: true } }),
-    generate: () => navigate('/mess-billing', { state: { autoGenerate: true } }),
+    generate: () => navigate('/mess-billing', { state: { focusMonth: true } }),
   };
   const activeQuickActions = quickActionDefs.filter(a =>
     a.match(location.pathname) && (!a.permission || hasPermission(user, a.permission.module, a.permission.action)));
