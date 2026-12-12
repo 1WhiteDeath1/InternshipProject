@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { toast } from 'sonner';
 import { BedDouble, Receipt, UtensilsCrossed, CheckCircle2, Circle, ChevronRight, X, Plus } from 'lucide-react';
 import { BillSheet } from '@/components/billing/BillSheet';
+import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { ChargeSplitBar } from '@/components/ChargeSplitBar';
 import { formatCurrency } from '@/lib/currency';
 import { ROOM_CHARGE_HEADS, MESS_CHARGE_HEADS, CUSTOM_CHARGE_HEAD, selectClass } from '@/pages/bookings/shared';
@@ -43,6 +44,7 @@ export interface RunningBalance {
   mess_bill_total: number;
   mess_charge_amount: number; // computed "Extra Messing" total (sum of everything ordered)
   gas_charge_amount: number; // computed "Sui Gas Charges on Messing" (gas % of mess_charge_amount)
+  misc_charge_amount: number; // misc % of mess_charge_amount
   room_items: BalanceItem[];
   mess_items: BalanceItem[];
   total: number;
@@ -227,6 +229,7 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
 }) {
   const [balance, setBalance] = useState<RunningBalance | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [printInvoiceIds, setPrintInvoiceIds] = useState<number[] | null>(null);
 
   const [roomDialogOpen, setRoomDialogOpen] = useState(false);
@@ -279,11 +282,6 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
 
   const handleGenerateInvoice = async () => {
     if (!guest || checkingOut) return; // guard against double-clicks racing two checkouts
-    if (balance?.room_billed && balance?.mess_billed) { await openExistingInvoices(); return; }
-    if (roomOverrideDirty && !roomOverrideReason.trim()) {
-      toast.error('A reason is required to override a room charge');
-      return;
-    }
     setCheckingOut(true);
     try {
       const messOverride = balance && !balance.mess_billed
@@ -310,6 +308,48 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
   };
 
   const alreadyFullyBilled = !!balance?.room_billed && !!balance?.mess_billed;
+
+  // The confirm dialog quotes what the server will invoice, so it includes
+  // corrections typed in the Room/Food dialogs that the cards don't show yet.
+  const billedFigures = (b: RunningBalance) => {
+    const room = b.room_billed ? 0 : b.room_bill_total + b.advance_credit_applied
+      + Object.entries(roomOverridesToSend).reduce(
+        (sum, [key, v]) => sum + v - (b.room_items.find(i => i.component_key === key)?.amount ?? 0), 0);
+    let food = 0;
+    if (!b.mess_billed) {
+      const mess = Number(messOverrideInputs['mess_total'] ?? b.mess_charge_amount);
+      const gas = Number(messOverrideInputs['gas_total'] ?? b.gas_charge_amount);
+      // Misc is a percentage of Extra Messing, so the server recalculates it
+      // when that line is corrected.
+      const misc = b.mess_charge_amount > 0 ? mess * b.misc_charge_amount / b.mess_charge_amount : b.misc_charge_amount;
+      food = b.mess_bill_total + (mess - b.mess_charge_amount) + (gas - b.gas_charge_amount)
+        + (misc - b.misc_charge_amount);
+    }
+    return { room, food };
+  };
+
+  const onCheckoutClick = async () => {
+    if (!guest || !balance || checkingOut) return;
+    if (alreadyFullyBilled) { await openExistingInvoices(); return; }
+    if (roomOverrideDirty && !roomOverrideReason.trim()) {
+      toast.error('A reason is required to override a room charge');
+      return;
+    }
+    const { room, food } = billedFigures(balance);
+    const advance = Math.min(balance.advance_credit_applied, room);
+    setConfirm({
+      title: `Generate invoice for ${formatCurrency(room + food)}?`,
+      description: [
+        `${guest.guest_name}${guest.room_number ? `, Room ${guest.room_number}` : ''}`,
+        balance.room_billed ? 'Room already billed' : `Room ${formatCurrency(room)}`,
+        balance.mess_billed ? 'Food already billed' : `Food (mess + gas) ${formatCurrency(food)}`,
+        ...(advance > 0 ? [`${formatCurrency(advance)} of this was already paid online`] : []),
+        'This checks the guest out. Any late checkout fee is added on top.',
+      ].join(' · '),
+      confirmLabel: 'Generate invoice',
+      onConfirm: () => { handleGenerateInvoice(); },
+    });
+  };
 
   return (
     <>
@@ -377,7 +417,7 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
                 ) : <p className="text-sm text-muted-foreground">Loading balance…</p>}
 
                 <div className="rounded-lg border p-3 space-y-2">
-                  <Button className="w-full" disabled={checkingOut || !balance || (roomOverrideDirty && !roomOverrideReason.trim())} onClick={handleGenerateInvoice}>
+                  <Button className="w-full" disabled={checkingOut || !balance || (roomOverrideDirty && !roomOverrideReason.trim())} onClick={onCheckoutClick}>
                     <Receipt size={15} className="mr-1.5" />
                     {checkingOut ? 'Working…' : alreadyFullyBilled ? 'View Invoice' : 'Checkout — Generate Invoice'}
                   </Button>
@@ -388,6 +428,9 @@ export function CheckoutSheet({ guest, onOpenChange, onDone }: {
               </div>
             </>
           )}
+          {/* Inside the sheet on purpose: as a sibling, closing it counts as a
+              click outside the sheet and closes that too. */}
+          <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
         </SheetContent>
       </Sheet>
 

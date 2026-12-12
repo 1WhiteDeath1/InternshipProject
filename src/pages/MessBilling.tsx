@@ -18,6 +18,7 @@ import { formatCurrency } from '@/lib/currency';
 import { RoomLeaseDispatchView, DietInvoiceView } from '@/components/MessBillPrint';
 import { MasterBillView } from '@/components/MasterBillView';
 import { PaymentReceiptView } from '@/components/BillPrint';
+import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 
 interface MessBill {
   id: number;
@@ -65,6 +66,8 @@ export default function MessBilling() {
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [year, setYear] = useState(today.getFullYear());
   const [bills, setBills] = useState<MessBill[]>([]);
+  const [billCount, setBillCount] = useState(0); // all bills this month, loaded or not
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [members, setMembers] = useState<MemberOption[]>([]);
   const [charges, setCharges] = useState<GuestCharge[]>([]);
   const [loading, setLoading] = useState(true);
@@ -88,6 +91,7 @@ export default function MessBilling() {
       // more than 25 members. 100 is the server-side cap.
       const res = await api.get(`/mess-billing/bills?month=${month}&year=${year}&page_size=100`);
       setBills(res.data.items);
+      setBillCount(res.data.total);
     } catch { toast.error('Failed to load mess bills'); }
   };
 
@@ -120,6 +124,20 @@ export default function MessBilling() {
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to generate bills')); }
   };
 
+  const confirmGenerate = () => {
+    const now = new Date();
+    const unfinished = year === now.getFullYear() && month === now.getMonth() + 1;
+    const monthName = new Date(year, month - 1).toLocaleString('en-GB', { month: 'long' });
+    setConfirm({
+      title: `Generate mess bills for ${monthName} ${year}?`,
+      description: unfinished
+        ? `This month isn't over, so bills will only cover 1 to ${now.getDate()} ${monthName.slice(0, 3)}.`
+        : 'Draft and part-paid bills are created or recalculated. Issued and fully paid bills are skipped.',
+      confirmLabel: 'Generate bills',
+      onConfirm: () => { handleGenerate(); },
+    });
+  };
+
   // The global "Generate Bills" shortcut (Layout.tsx) deep-links here with
   // navigation state - consume it once (for the current month/year already
   // loaded above), then clear the state so a back-navigation or remount
@@ -127,7 +145,7 @@ export default function MessBilling() {
   useEffect(() => { queueMicrotask(() => {
     const state = location.state as { autoGenerate?: boolean } | null;
     if (state?.autoGenerate) {
-      handleGenerate();
+      confirmGenerate();
       navigate(location.pathname, { replace: true, state: null });
     }
   }); // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -140,6 +158,20 @@ export default function MessBilling() {
       else toast.success(`Issued ${res.data.issued.length} bill(s)`);
       fetchBills();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to issue bills')); }
+  };
+
+  const confirmIssueAll = () => {
+    const drafts = bills.filter(b => b.status === 'draft');
+    const sum = drafts.reduce((s, b) => s + b.total_amount, 0);
+    const period = `${new Date(year, month - 1).toLocaleString('en-GB', { month: 'long' })} ${year}`;
+    setConfirm({
+      title: `Issue ${drafts.length} bill${drafts.length === 1 ? '' : 's'} totalling ${formatCurrency(sum)}?`,
+      description: billCount > bills.length
+        ? `${period}. Only ${bills.length} of ${billCount} bills are loaded here, and every draft will be issued, so the real count and total may be higher.`
+        : `${period}. Issued bills can be collected from members.`,
+      confirmLabel: 'Issue bills',
+      onConfirm: () => { handleIssueAll(); },
+    });
   };
 
   const handleIssue = async (id: number) => {
@@ -207,8 +239,8 @@ export default function MessBilling() {
             {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{new Date(2000, m - 1).toLocaleString('default', { month: 'long' })}</option>)}
           </select>
           <Input type="number" className="w-24" value={year} onChange={e => setYear(Number(e.target.value))} />
-          <Button onClick={handleGenerate}><RefreshCw size={16} className="mr-1" /> Generate Bills</Button>
-          <Button variant="outline" onClick={handleIssueAll} disabled={draftCount === 0}>
+          <Button onClick={confirmGenerate}><RefreshCw size={16} className="mr-1" /> Generate Bills</Button>
+          <Button variant="outline" onClick={confirmIssueAll} disabled={draftCount === 0 || loading}>
             <CheckCircle size={16} className="mr-1" /> Issue All Drafts ({draftCount})
           </Button>
           <Button variant="outline" onClick={() => setDispatchOpen(true)} disabled={bills.length === 0}>
@@ -366,6 +398,7 @@ export default function MessBilling() {
         </DialogContent>
       </Dialog>
       <PaymentReceiptView paymentId={receiptPaymentId} kind="mess_bill" onClose={() => setReceiptPaymentId(null)} />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }

@@ -16,6 +16,7 @@ import { formatCurrency } from '@/lib/currency';
 import { RoomLeaseDispatchView, DietInvoiceView } from '@/components/MessBillPrint';
 import { PaymentReceiptView } from '@/components/BillPrint';
 import { BillSheet } from '@/components/billing/BillSheet';
+import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { Link } from 'react-router-dom';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { useClerkDesk, type MemberBill } from './context';
@@ -67,6 +68,8 @@ export default function Members() {
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [year, setYear] = useState(today.getFullYear());
   const [bills, setBills] = useState<MemberBill[]>([]);
+  const [billCount, setBillCount] = useState(0); // all bills this month, loaded or not
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [issuingAll, setIssuingAll] = useState(false);
@@ -96,6 +99,7 @@ export default function Members() {
     try {
       const res = await api.get(`/mess-billing/bills?month=${month}&year=${year}&page_size=100`);
       setBills(res.data.items || []);
+      setBillCount(res.data.total || 0);
     } catch { toast.error('Failed to load member bills'); }
   };
 
@@ -173,6 +177,32 @@ export default function Members() {
       await afterAction();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to issue bills')); }
     finally { setIssuingAll(false); }
+  };
+
+  const confirmGenerate = () => {
+    const now = new Date();
+    const unfinished = year === now.getFullYear() && month === now.getMonth() + 1;
+    setConfirm({
+      title: `Generate mess bills for ${MONTHS[month]} ${year}?`,
+      description: unfinished
+        ? `This month isn't over, so bills will only cover 1 to ${now.getDate()} ${MONTHS[month].slice(0, 3)}.`
+        : 'Draft and part-paid bills are created or recalculated. Issued and fully paid bills are skipped.',
+      confirmLabel: 'Generate bills',
+      onConfirm: () => { handleGenerate(); },
+    });
+  };
+
+  const confirmIssueAll = () => {
+    const count = draftBills.length;
+    const sum = draftBills.reduce((s, b) => s + b.total_amount, 0);
+    setConfirm({
+      title: `Issue ${count} bill${count === 1 ? '' : 's'} totalling ${formatCurrency(sum)}?`,
+      description: billCount > bills.length
+        ? `${MONTHS[month]} ${year}. Only ${bills.length} of ${billCount} bills are loaded here, and every draft will be issued, so the real count and total may be higher.`
+        : `${MONTHS[month]} ${year}. Issued bills can be collected from members.`,
+      confirmLabel: 'Issue bills',
+      onConfirm: () => { handleIssueAll(); },
+    });
   };
 
   const handleApplyDiscount = async () => {
@@ -273,13 +303,13 @@ export default function Members() {
 
       <div className="flex flex-wrap gap-2">
         {hasPermission(user, 'mess_billing', 'create') && (
-          <Button onClick={handleGenerate} disabled={generating}>
+          <Button onClick={confirmGenerate} disabled={generating}>
             <CheckCircle2 size={16} className="mr-1" /> {generating ? 'Generating…' : `Generate ${MONTHS[month]} bills`}
           </Button>
         )}
         <Button variant="ghost" asChild><Link to="/mess-billing">Sponsored guest meals</Link></Button>
         {canApprove && (
-          <Button variant="outline" onClick={handleIssueAll} disabled={draftBills.length === 0 || issuingAll}>
+          <Button variant="outline" onClick={confirmIssueAll} disabled={draftBills.length === 0 || issuingAll || loading}>
             <CheckCircle2 size={16} className="mr-1" /> Issue All Newly-Generated ({draftBills.length})
           </Button>
         )}
@@ -396,6 +426,7 @@ export default function Members() {
       </Dialog>
       <BillSheet messBillId={sheetBillId} onClose={() => { setSheetBillId(null); afterAction(); }} onChanged={afterAction} />
       <PaymentReceiptView paymentId={receiptPaymentId} kind="mess_bill" onClose={() => setReceiptPaymentId(null)} />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
 
       {dispatchOpen && <RoomLeaseDispatchView month={month} year={year} onClose={() => setDispatchOpen(false)} />}
       <DietInvoiceView billId={dietInvoiceBillId} onClose={() => setDietInvoiceBillId(null)} />

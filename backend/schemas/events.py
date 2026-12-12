@@ -67,6 +67,7 @@ class EventUpdate(BaseModel):
 
 class EventStatusUpdate(BaseModel):
     status: str  # menu_set | preparing | completed | cancelled
+    reason: Optional[str] = None  # written to the audit log (cancellations)
 
 
 class EventPostponeRequest(BaseModel):

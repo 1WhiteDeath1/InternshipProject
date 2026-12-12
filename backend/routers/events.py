@@ -332,7 +332,7 @@ async def set_event_status(event_id: int, data: EventStatusUpdate, request: Requ
     ev.status = new_status
     db.commit()
     log_audit(db, current_user.id, current_user.full_name, AuditAction.UPDATE, "events", ev.id,
-              before_state=before, after_state=serialize_model(ev), ip_address=request.client.host)
+              before_state=before, after_state=serialize_model(ev), reason=data.reason, ip_address=request.client.host)
     return _event_out(db, ev)
 
 

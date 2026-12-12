@@ -23,6 +23,7 @@ import { todayISO, fmtDay } from './bookings/shared';
 import { EVENT_STATUS_LABELS as STATUS_LABELS, isEventDueForBilling, isEventLeftOpen, type EventMenuLine, type SetMenu } from '@/lib/events';
 import { EventMenuEditor, ServedCountField } from '@/components/events/EventMenuEditor';
 import { SetMenusDialog } from '@/components/events/SetMenusDialog';
+import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 
 
 interface EventItem {
@@ -300,6 +301,7 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
   const [costInput, setCostInput] = useState(() => event?.actual_cost != null ? String(event.actual_cost) : '');
   const [busy, setBusy] = useState(false);
   const [postponing, setPostponing] = useState(false);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   if (!event) return null;
 
@@ -310,9 +312,9 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
     finally { setBusy(false); }
   };
 
-  const cancelEvent = async () => {
+  const cancelEvent = async (reason: string) => {
     setBusy(true);
-    try { await api.post(`/events/${event.id}/status`, { status: 'cancelled' }); toast.success('Event cancelled'); onChanged(); }
+    try { await api.post(`/events/${event.id}/status`, { status: 'cancelled', reason }); toast.success('Event cancelled'); onChanged(); }
     catch (err) { toast.error(getErrorMessage(err, 'Failed to cancel')); }
     finally { setBusy(false); }
   };
@@ -326,6 +328,26 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to generate invoice')); }
     finally { setBusy(false); }
   };
+
+  const eventDay = new Date(event.event_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  const confirmCancel = () => setConfirm({
+    title: `Cancel ${event.title}?`,
+    description: `${eventDay} · ${event.hall_name} · ${event.headcount} people. A cancelled event can't be reopened.`,
+    confirmLabel: 'Cancel event',
+    destructive: true,
+    reasonLabel: 'Reason for cancelling',
+    reasonRequired: true,
+    reasonMinLength: 5,
+    onConfirm: cancelEvent,
+  });
+
+  const confirmInvoice = () => setConfirm({
+    title: `Generate invoice for ${formatCurrency(event.total_estimated_amount)}?`,
+    description: `${event.title} · ${eventDay} · ${event.billable_heads} people × ${formatCurrency(event.per_head_price)} per head, plus any fixed extras.`,
+    confirmLabel: 'Generate invoice',
+    onConfirm: () => { generateInvoice(); },
+  });
 
   const saveActualCost = async () => {
     if (!costInput || Number(costInput) < 0) { toast.error('Enter the actual cost'); return; }
@@ -383,13 +405,13 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => setPostponing(true)}>
                   <CalendarClock size={14} className="mr-1" /> Postpone
                 </Button>
-                <Button size="sm" variant="destructive" disabled={busy} onClick={cancelEvent}>
+                <Button size="sm" variant="destructive" disabled={busy} onClick={confirmCancel}>
                   <Ban size={14} className="mr-1" /> Cancel Event
                 </Button>
               </>
             )}
             {canInvoice && isEventDueForBilling(event) && (
-              <Button size="sm" disabled={busy} onClick={generateInvoice}>
+              <Button size="sm" disabled={busy} onClick={confirmInvoice}>
                 <Receipt size={14} className="mr-1" /> Generate Invoice
               </Button>
             )}
@@ -426,6 +448,9 @@ function EventDetailDialog({ event, onClose, onChanged }: { event: EventItem | n
               )}
             </div>
           )}
+          {/* Inside the dialog on purpose: as a sibling, closing it counts as a
+              click outside the event and closes that too. */}
+          <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
         </DialogContent>
       </Dialog>
       <PostponeDialog event={postponing ? event : null} onClose={() => setPostponing(false)} onDone={onChanged} />

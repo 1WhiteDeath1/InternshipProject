@@ -297,6 +297,15 @@ function ApprovalsTab() {
     }
   };
 
+  const confirmApproveEdit = (req: EditRequest) => {
+    setConfirmRequest({
+      title: 'Approve this correction?',
+      description: `${req.guest_name || 'Guest'}: ${req.original_description} — ${formatCurrency(req.original_unit_price)} becomes ${req.proposed_description} — ${formatCurrency(req.proposed_unit_price)}. The bill total is updated.`,
+      confirmLabel: 'Approve',
+      onConfirm: () => { approveEdit(req); },
+    });
+  };
+
   const rejectEdit = (req: EditRequest) => {
     setConfirmRequest({
       title: 'Reject this correction?',
@@ -403,7 +412,7 @@ function ApprovalsTab() {
                     <TableCell className="text-sm max-w-xs">{req.reason}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{req.requested_by_name || '—'}</TableCell>
                     <TableCell className="text-right whitespace-nowrap">
-                      <Button size="sm" disabled={deciding === req.id} onClick={() => approveEdit(req)} className="mr-1.5">
+                      <Button size="sm" disabled={deciding === req.id} onClick={() => confirmApproveEdit(req)} className="mr-1.5">
                         <CheckCircle2 size={14} className="mr-1" /> Approve
                       </Button>
                       <Button size="sm" variant="outline" disabled={deciding === req.id} onClick={() => rejectEdit(req)}>

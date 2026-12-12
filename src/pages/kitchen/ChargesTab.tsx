@@ -14,6 +14,7 @@ import { formatCurrency } from '@/lib/currency';
 import { DishBreakdownDialog } from '@/components/DishBreakdownDialog';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { SpecialOrderDialog, type SpecialOrderPreset } from '@/components/SpecialOrderDialog';
+import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 
 /* Charges = what used to be two tabs, "Mess Charges Overview" and
    "Departures". Departures was never a different dataset - it's this same
@@ -56,6 +57,7 @@ export function ChargesTab() {
   const [ratesOpen, setRatesOpen] = useState(false);
   const [miscInput, setMiscInput] = useState('');
   const [miscRate, setMiscRate] = useState(5);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   const [breakdownTarget, setBreakdownTarget] = useState<OverviewRow | null>(null);
   const [specialPreset, setSpecialPreset] = useState<SpecialOrderPreset | null>(null);
@@ -118,14 +120,25 @@ export function ChargesTab() {
 
   const handleSaveGasRate = async () => {
     const percentage = Number(gasRateInput);
-    if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) { toast.error('Enter a percentage between 0 and 100'); return; }
     try {
       await api.put('/kitchen/gas-rate', { percentage });
       const misc = Number(miscInput);
-      if (Number.isFinite(misc) && misc >= 0 && misc <= 100 && misc !== miscRate) await api.put('/kitchen/misc-rate', { percentage: misc });
+      if (misc !== miscRate) await api.put('/kitchen/misc-rate', { percentage: misc });
       toast.success('Rates updated');
       fetchGasRate();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to update the rate')); }
+  };
+
+  const confirmSaveRates = () => {
+    const gas = Number(gasRateInput);
+    const misc = Number(miscInput);
+    if ([gas, misc].some(v => !Number.isFinite(v) || v < 0 || v > 100)) { toast.error('Enter a percentage between 0 and 100'); return; }
+    setConfirm({
+      title: `Gas ${gasRate.percentage}% → ${gas}%, misc ${miscRate}% → ${misc}%?`,
+      description: "Applies to every bill not yet issued. Draft member bills change when you generate them again, and dishes with gas set by hand keep that amount.",
+      confirmLabel: 'Save rates',
+      onConfirm: () => { handleSaveGasRate(); },
+    });
   };
 
   // One hand-off action for the whole kitchen: the same call as the Orders
@@ -281,7 +294,7 @@ export function ChargesTab() {
                     <Input type="number" min={0} max={100} disabled={!canEditRates}
                       value={miscInput} onChange={e => setMiscInput(e.target.value.replace(/^0+(?=\d)/, ''))} /></div>
                 </div>
-                {canEditRates && <Button size="sm" onClick={handleSaveGasRate}>Save rates</Button>}
+                {canEditRates && <Button size="sm" onClick={confirmSaveRates}>Save rates</Button>}
               </CardContent>
             </Card>
           )}
@@ -306,6 +319,7 @@ export function ChargesTab() {
       />
 
       <SpecialOrderDialog open={specialOpen} onOpenChange={setSpecialOpen} preset={specialPreset} onCreated={fetchAll} />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
