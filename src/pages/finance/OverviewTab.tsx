@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '@/lib/api';
 import { Card, CardContent } from '@/components/ui/card';
 import { BedDouble, UtensilsCrossed, Banknote, Percent, Ban, Clock, Landmark, Boxes, ChevronDown, ArrowRight } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import type { SummaryData, ExpenseSummary, AgTotals } from './shared';
+import { LoadError } from '@/components/LoadError';
 
 /* One screen, no scrolling for the essentials: what came in, what went out,
    what's left, and the handful of numbers worth a second look. Every
@@ -18,14 +19,20 @@ function Bar({ value, max, cls }: { value: number; max: number; cls: string }) {
   return <div className="h-2 rounded-full bg-muted overflow-hidden"><div className={`h-2 rounded-full ${cls}`} style={{ width: `${max > 0 ? Math.min(value / max * 100, 100) : 0}%` }} /></div>;
 }
 
-export function OverviewTab({ summary, expenses, ag, canExpenses, onJump }: {
+export function OverviewTab({ summary, expenses, ag, canExpenses, failed, onRetry, onJump }: {
   summary: SummaryData | null; expenses: ExpenseSummary | null; ag: AgTotals | null; canExpenses: boolean;
+  /** True when a figure the net result depends on didn't load. */
+  failed: boolean; onRetry: () => unknown;
   onJump: (tab: 'ag' | 'expenses') => void;
 }) {
   const [stock, setStock] = useState<{ total_stock_value: number; low_stock_count: number; top_items: { id: number; name: string; unit: string; quantity: number; value: number }[] } | null>(null);
   const [stockOpen, setStockOpen] = useState(false);
-  useEffect(() => { if (stockOpen && !stock) api.get('/billing/stock-summary').then(r => setStock(r.data)).catch(() => {}); }, [stockOpen, stock]);
+  const [stockFailed, setStockFailed] = useState(false);
+  const loadStock = useCallback(() => api.get('/billing/stock-summary')
+    .then(r => { setStock(r.data); setStockFailed(false); }, () => setStockFailed(true)), []);
+  useEffect(() => { if (stockOpen && !stock) queueMicrotask(loadStock); }, [stockOpen, stock, loadStock]);
 
+  if (failed) return <LoadError what="the finance figures" onRetry={onRetry} className="py-8" />;
   if (!summary) return <p className="text-sm text-muted-foreground py-8 text-center">Loading…</p>;
   const messCost = summary.mess.cost ?? 0;
   const hotelExp = canExpenses ? (expenses?.grand_total ?? 0) : 0;
@@ -123,7 +130,7 @@ export function OverviewTab({ summary, expenses, ag, canExpenses, onJump }: {
         </button>
         {stockOpen && (
           <div className="px-4 pb-4">
-            {!stock ? <p className="text-xs text-muted-foreground">Loading…</p> : stock.top_items.length === 0 ? <p className="text-xs text-muted-foreground">No stock on hand.</p> : (
+            {!stock ? (stockFailed ? <LoadError what="stock on hand" onRetry={loadStock} /> : <p className="text-xs text-muted-foreground">Loading…</p>) : stock.top_items.length === 0 ? <p className="text-xs text-muted-foreground">No stock on hand.</p> : (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                 {stock.top_items.map(it => (
                   <div key={it.id} className="rounded-md border p-2 text-xs"><p className="font-medium truncate">{it.name}</p><p className="text-muted-foreground">{it.quantity} {it.unit}</p><p className="font-mono font-semibold">{formatCurrency(it.value)}</p></div>

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import api from '@/lib/api';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import api, { isForbidden } from '@/lib/api';
 import { useAuth } from '@/contexts/useAuth';
 import { hasPermission } from '@/contexts/auth-context';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
 import { Settings as SettingsIcon, Save, Database, Shield, ToggleLeft, Archive, BedDouble, Loader2 } from 'lucide-react';
 import { useBusy } from '@/hooks/useBusy';
+import { LoadError } from '@/components/LoadError';
 
 interface SystemSetting {
   id: number;
@@ -39,6 +40,16 @@ interface Backup {
   created: string;
 }
 
+type CardFailures = Partial<Record<'settings' | 'rooms' | 'features' | 'backups', boolean>>;
+
+/** Loads one card. In the failures map, undefined means still loading. A failed
+    refresh keeps the last known values on screen and adds Retry; a 403 just
+    means this role doesn't get that card. */
+async function load(setFailed: Dispatch<SetStateAction<CardFailures>>, card: keyof CardFailures, request: () => Promise<void>) {
+  try { await request(); setFailed(f => ({ ...f, [card]: false })); }
+  catch (err) { setFailed(f => ({ ...f, [card]: !isForbidden(err) })); }
+}
+
 export default function Settings() {
   const { user } = useAuth();
   const [settings, setSettings] = useState<SystemSetting[]>([]);
@@ -48,21 +59,12 @@ export default function Settings() {
   const [rooms, setRooms] = useState<RoomCapacityRow[]>([]);
   const [capacityEditing, setCapacityEditing] = useState<Record<number, string>>({});
 
-  const fetchSettings = async () => {
-    try { const res = await api.get('/settings'); setSettings(res.data); } catch { /* keep last known settings */ }
-  };
+  const [failed, setFailed] = useState<CardFailures>({});
 
-  const fetchRooms = async () => {
-    try { const res = await api.get('/bookings/rooms', { params: { page_size: 100 } }); setRooms(res.data.items); } catch { /* keep last known rooms */ }
-  };
-
-  const fetchFeatures = async () => {
-    try { const res = await api.get('/features'); setFeatures(res.data); } catch { /* keep last known features */ }
-  };
-
-  const fetchBackups = async () => {
-    try { const res = await api.get('/backup/list'); setBackups(res.data); } catch { /* keep last known backups */ }
-  };
+  const fetchSettings = () => load(setFailed, 'settings', async () => { setSettings((await api.get('/settings')).data); });
+  const fetchRooms = () => load(setFailed, 'rooms', async () => { setRooms((await api.get('/bookings/rooms', { params: { page_size: 100 } })).data.items); });
+  const fetchFeatures = () => load(setFailed, 'features', async () => { setFeatures((await api.get('/features')).data); });
+  const fetchBackups = () => load(setFailed, 'backups', async () => { setBackups((await api.get('/backup/list')).data); });
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -131,6 +133,7 @@ export default function Settings() {
       <Card>
         <CardHeader><CardTitle className="text-base">System Settings</CardTitle></CardHeader>
         <CardContent className="space-y-4">
+          {failed.settings && <LoadError what="system settings" onRetry={fetchSettings} />}
           {settings.map(s => (
             <div key={s.id} className="flex items-center gap-4">
               <div className="flex-1">
@@ -172,7 +175,8 @@ export default function Settings() {
               <Button size="sm" disabled={!hasPermission(user, 'settings', 'edit') || isBusy(`capacity:${r.id}`)} onClick={() => handleSaveCapacity(r.id)}>{isBusy(`capacity:${r.id}`) ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}</Button>
             </div>
           ))}
-          {rooms.length === 0 && <p className="text-sm text-muted-foreground">No rooms found</p>}
+          {failed.rooms && <LoadError what="rooms" onRetry={fetchRooms} />}
+          {failed.rooms === false && rooms.length === 0 && <p className="text-sm text-muted-foreground">No rooms found</p>}
         </CardContent>
       </Card>
 
@@ -180,6 +184,7 @@ export default function Settings() {
       <Card>
         <CardHeader><CardTitle className="text-base flex items-center gap-2"><ToggleLeft size={18} /> Feature Flags</CardTitle></CardHeader>
         <CardContent className="space-y-6">
+          {failed.features && <LoadError what="feature flags" onRetry={fetchFeatures} />}
           {Object.entries(groupedFeatures).map(([dept, flags]) => (
             <div key={dept}>
               <h3 className="text-sm font-semibold text-muted-foreground capitalize mb-3">{dept}</h3>
@@ -206,6 +211,7 @@ export default function Settings() {
           <div className="flex items-center gap-3">
             <Button onClick={handleBackup} disabled={isBusy('backup')}>{isBusy('backup') ? <Loader2 size={16} className="mr-2 animate-spin" /> : <Archive size={16} className="mr-2" />} {isBusy('backup') ? 'Saving…' : 'Create Backup Now'}</Button>
           </div>
+          {failed.backups && <LoadError what="the backup list" onRetry={fetchBackups} />}
           {backups.length > 0 && (
             <div className="space-y-2">
               <p className="text-sm font-medium">Recent Backups</p>

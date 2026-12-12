@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import api, { getErrorMessage } from '@/lib/api';
+import api, { getErrorMessage, isForbidden } from '@/lib/api';
 import { useAuth } from '@/contexts/useAuth';
 import { hasPermission } from '@/contexts/auth-context';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { SpecialOrderDialog, type SpecialOrderPreset } from '@/components/SpecialOrderDialog';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { useBusy } from '@/hooks/useBusy';
+import { LoadError } from '@/components/LoadError';
 
 /* Charges = what used to be two tabs, "Mess Charges Overview" and
    "Departures". Departures was never a different dataset - it's this same
@@ -59,6 +60,10 @@ export function ChargesTab() {
   const [miscInput, setMiscInput] = useState('');
   const [miscRate, setMiscRate] = useState(5);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  // The rate fields start as placeholders, so they're only shown once loaded.
+  const [ratesLoaded, setRatesLoaded] = useState(false);
+  const [ratesFailed, setRatesFailed] = useState(false);
 
   const [breakdownTarget, setBreakdownTarget] = useState<OverviewRow | null>(null);
   const [specialPreset, setSpecialPreset] = useState<SpecialOrderPreset | null>(null);
@@ -70,11 +75,16 @@ export function ChargesTab() {
     try {
       const [ov, dep] = await Promise.all([
         api.get('/kitchen/mess-charges-overview?consumer_type=all', { headers: { 'Cache-Control': 'no-cache' } }),
-        api.get('/kitchen/departures', { headers: { 'Cache-Control': 'no-cache' } }).catch(() => ({ data: [] })),
+        api.get('/kitchen/departures', { headers: { 'Cache-Control': 'no-cache' } })
+          .catch(err => { if (isForbidden(err)) return { data: [] }; throw err; }),
       ]);
       setRows(ov.data);
       setDepartures(dep.data);
-    } catch { /* permission-gated for some roles - fine to show nothing */ }
+      setLoadFailed(false);
+    } catch (err) {
+      // Permission-gated for some roles, where showing nothing is right.
+      setLoadFailed(!isForbidden(err));
+    }
     finally { setLoading(false); }
   }, []);
 
@@ -85,7 +95,11 @@ export function ChargesTab() {
       setGasRateInput(String(res.data.percentage));
       const misc = await api.get('/kitchen/misc-rate');
       setMiscRate(misc.data.percentage); setMiscInput(String(misc.data.percentage));
-    } catch { /* view/edit both permission-gated */ }
+      setRatesLoaded(true); setRatesFailed(false);
+    } catch (err) {
+      // View and edit are both permission-gated, where hiding the rates is right.
+      setRatesFailed(!isForbidden(err));
+    }
   }, []);
 
   useEffect(() => { queueMicrotask(() => { fetchAll(); fetchGasRate(); }); }, [fetchAll, fetchGasRate]);
@@ -181,7 +195,7 @@ export function ChargesTab() {
           <button key={f.key} type="button" onClick={() => setFilter(f.key)}
             className={`rounded-full px-3 py-1.5 text-xs font-medium border transition-colors ${
               filter === f.key ? 'bg-primary text-primary-foreground border-primary' : 'bg-transparent text-muted-foreground border-input hover:text-foreground'}`}>
-            {f.label}{f.count !== undefined ? ` · ${f.count}` : ''}
+            {f.label}{f.count !== undefined && !loadFailed ? ` · ${f.count}` : ''}
           </button>
         ))}
         <div className="relative flex-1 min-w-48 max-w-xs">
@@ -204,7 +218,7 @@ export function ChargesTab() {
             </TableHeader>
             <TableBody>
               {loading && <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">Loading…</TableCell></TableRow>}
-              {!loading && visible.map(r => {
+              {!loading && !loadFailed && visible.map(r => {
                 const dep = r.consumer_type === 'guest' ? overdueByBooking.get(r.consumer_id) : undefined;
                 return (
                   <TableRow key={`${r.consumer_type}-${r.consumer_id}`}>
@@ -264,7 +278,10 @@ export function ChargesTab() {
                   </TableRow>
                 );
               })}
-              {!loading && visible.length === 0 && (
+              {!loading && loadFailed && (
+                <TableRow><TableCell colSpan={5}><LoadError what="charges" onRetry={fetchAll} /></TableCell></TableRow>
+              )}
+              {!loading && !loadFailed && visible.length === 0 && (
                 <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
                   {search.trim() ? 'Nobody matches that search' : 'Nothing to show'}
                 </TableCell></TableRow>
@@ -276,7 +293,8 @@ export function ChargesTab() {
 
       {/* Rate policy - set rarely, so it's tucked away rather than sitting
           above the list every day. */}
-      {(canEditRates || gasRate.updated_at) && (
+      {ratesFailed && <LoadError what="the charge rates" onRetry={fetchGasRate} className="justify-start" />}
+      {!ratesFailed && ratesLoaded && (canEditRates || gasRate.updated_at) && (
         <div>
           <button type="button" onClick={() => setRatesOpen(o => !o)}
             className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1.5">

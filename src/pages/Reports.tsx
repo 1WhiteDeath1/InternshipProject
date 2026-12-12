@@ -27,6 +27,7 @@ import {
   ArrowRight, FileDown, ShieldAlert, CheckCircle2,
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
+import { LoadError } from '@/components/LoadError';
 
 const RANGE_OPTIONS = [
   { value: '7', label: '7 days' },
@@ -146,6 +147,8 @@ function KpiSkeleton() {
   );
 }
 
+type Section = 'kpis' | 'revenue' | 'occupancy' | 'waste' | 'vendors' | 'exceptions' | 'audit' | 'gas';
+
 export default function Reports() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -163,25 +166,35 @@ export default function Reports() {
   const [exceptions, setExceptions] = useState<Exceptions | null>(null);
   const [auditSummary, setAuditSummary] = useState<AuditSummary | null>(null);
   const [rateHistory, setRateHistory] = useState<RateHistoryRow[]>([]);
+  const [failed, setFailed] = useState<Partial<Record<Section, boolean>>>({});
 
-  const fetchAll = useCallback(() => {
-    setLoading(true);
+  // Each section loads on its own, so one failure shows Retry for that one only.
+  const load = useCallback((section: Section) => {
     // Exceptions/audit-summary cap at 90 days server-side (a "notable items"
     // list stops being useful much past a quarter) - clamp the shared range
     // control down to that rather than letting the request 422.
     const exceptionsDays = Math.min(days, 90);
-    Promise.all([
-      api.get('/reports/dashboard').then(res => setKpis(res.data)),
-      api.get(`/reports/revenue-detail?days=${days}`).then(res => setRevenue(res.data)),
-      api.get(`/reports/occupancy-trend?days=${days}`).then(res => setOccupancy(res.data)),
-      api.get('/reports/waste-by-category').then(res => setWasteData(res.data)),
-      api.get('/reports/vendor-performance').then(res => setVendorPerf(res.data)),
-      api.get(`/reports/exceptions?days=${exceptionsDays}`).then(res => setExceptions(res.data)),
-      api.get(`/reports/audit-summary?days=${exceptionsDays}`).then(res => setAuditSummary(res.data)),
-      ...(canViewMessRates ? [api.get('/kitchen/gas-rate/history').then(res => setRateHistory(res.data))] : []),
-    ]).catch(() => toast.error('Failed to load some reports data'))
-      .finally(() => setLoading(false));
-  }, [days, canViewMessRates]);
+    const requests: Record<Section, () => Promise<unknown>> = {
+      kpis: () => api.get('/reports/dashboard').then(res => setKpis(res.data)),
+      revenue: () => api.get(`/reports/revenue-detail?days=${days}`).then(res => setRevenue(res.data)),
+      occupancy: () => api.get(`/reports/occupancy-trend?days=${days}`).then(res => setOccupancy(res.data)),
+      waste: () => api.get('/reports/waste-by-category').then(res => setWasteData(res.data)),
+      vendors: () => api.get('/reports/vendor-performance').then(res => setVendorPerf(res.data)),
+      exceptions: () => api.get(`/reports/exceptions?days=${exceptionsDays}`).then(res => setExceptions(res.data)),
+      audit: () => api.get(`/reports/audit-summary?days=${exceptionsDays}`).then(res => setAuditSummary(res.data)),
+      gas: () => api.get('/kitchen/gas-rate/history').then(res => setRateHistory(res.data)),
+    };
+    return requests[section]().then(
+      () => setFailed(f => ({ ...f, [section]: false })),
+      () => setFailed(f => ({ ...f, [section]: true })));
+  }, [days]);
+
+  const fetchAll = useCallback(() => {
+    setLoading(true);
+    const sections: Section[] = ['kpis', 'revenue', 'occupancy', 'waste', 'vendors', 'exceptions', 'audit'];
+    if (canViewMessRates) sections.push('gas');
+    Promise.all(sections.map(load)).finally(() => setLoading(false));
+  }, [load, canViewMessRates]);
 
   useEffect(() => { queueMicrotask(fetchAll); }, [fetchAll]);
 
@@ -230,7 +243,7 @@ export default function Reports() {
 
       {/* This Month at a Glance - the /reports/dashboard KPIs were computed
           server-side but never rendered anywhere in the app until now. */}
-      {loading && !kpis ? <KpiSkeleton /> : kpis && (
+      {failed.kpis ? <LoadError what="this month's figures" onRetry={() => load('kpis')} /> : loading && !kpis ? <KpiSkeleton /> : kpis && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           <KpiTile label="Today's Revenue" value={formatCurrency(kpis.today_revenue)} icon={Wallet} />
           <KpiTile label="Occupancy" value={`${kpis.occupancy_rate}%`} sub={`${kpis.total_guests_today} guests today`} icon={BedDouble} />
@@ -255,7 +268,7 @@ export default function Reports() {
       <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0 flex-wrap gap-2">
           <CardTitle className="text-sm font-medium">Revenue, Cost &amp; Profit</CardTitle>
-          {revenue && (
+          {revenue && !failed.revenue && (
             <div className="flex items-center gap-4 text-xs">
               <span className="flex items-center gap-1">Revenue <PctBadge value={revenue.revenue_pct_change} /></span>
               <span className="flex items-center gap-1">Cost <PctBadge value={revenue.cost_pct_change} invert /></span>
@@ -264,7 +277,7 @@ export default function Reports() {
           )}
         </CardHeader>
         <CardContent>
-          {revenue ? (
+          {failed.revenue ? <LoadError what="revenue" onRetry={() => load('revenue')} /> : revenue ? (
             <>
               <ChartContainer config={revenueChartConfig} className="h-[280px] w-full">
                 <ComposedChart data={revenueChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
@@ -295,10 +308,10 @@ export default function Reports() {
         <Card>
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <CardTitle className="text-sm font-medium">Occupancy Trend</CardTitle>
-            {occupancy && <PctBadge value={occupancy.pct_change} />}
+            {occupancy && !failed.occupancy && <PctBadge value={occupancy.pct_change} />}
           </CardHeader>
           <CardContent>
-            {occupancy ? (
+            {failed.occupancy ? <LoadError what="occupancy" onRetry={() => load('occupancy')} /> : occupancy ? (
               <>
                 <ChartContainer config={occupancyChartConfig} className="h-[220px] w-full">
                   <AreaChart data={occupancyChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
@@ -327,7 +340,7 @@ export default function Reports() {
             </button>
           </CardHeader>
           <CardContent>
-            {auditSummary ? (
+            {failed.audit ? <LoadError what="staff activity" onRetry={() => load('audit')} /> : auditSummary ? (
               auditSummary.by_user.length === 0 ? (
                 <Empty>
                   <EmptyHeader>
@@ -360,11 +373,11 @@ export default function Reports() {
       <Card>
         <CardHeader>
           <CardTitle className="text-sm font-medium flex items-center gap-2">
-            <AlertTriangle size={16} /> Exceptions {exceptions && `(last ${exceptions.period_days} days)`}
+            <AlertTriangle size={16} /> Exceptions {exceptions && !failed.exceptions && `(last ${exceptions.period_days} days)`}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          {exceptions ? (
+          {failed.exceptions ? <LoadError what="exceptions" onRetry={() => load('exceptions')} /> : exceptions ? (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                 <ExceptionTile label="Discounted Bills" value={exceptions.discounted_count}
@@ -413,7 +426,7 @@ export default function Reports() {
         <Card>
           <CardHeader><CardTitle className="text-sm font-medium flex items-center gap-2"><Trash2 size={16} /> Waste by Category (This Month)</CardTitle></CardHeader>
           <CardContent>
-            {!wasteData ? <Skeleton className="h-[250px] w-full" /> : wasteChart.length === 0 ? (
+            {failed.waste ? <LoadError what="waste by category" onRetry={() => load('waste')} /> : !wasteData ? <Skeleton className="h-[250px] w-full" /> : wasteChart.length === 0 ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><Trash2 /></EmptyMedia>
@@ -446,7 +459,7 @@ export default function Reports() {
         <Card>
           <CardHeader><CardTitle className="text-sm font-medium flex items-center gap-2"><Truck size={16} /> Top Vendors by Spend (30 days)</CardTitle></CardHeader>
           <CardContent>
-            {vendorPerf.length === 0 ? (
+            {failed.vendors ? <LoadError what="vendor spend" onRetry={() => load('vendors')} /> : loading && vendorPerf.length === 0 ? <Skeleton className="h-[250px] w-full" /> : vendorPerf.length === 0 ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><Truck /></EmptyMedia>
@@ -473,7 +486,7 @@ export default function Reports() {
         <Card className="max-w-xl">
           <CardHeader><CardTitle className="text-sm font-medium flex items-center gap-2"><Flame size={16} /> Gas Charge Rate Trend</CardTitle></CardHeader>
           <CardContent>
-            {gasRateChart.length === 0 ? (
+            {failed.gas ? <LoadError what="gas rate history" onRetry={() => load('gas')} /> : loading && gasRateChart.length === 0 ? <Skeleton className="h-[200px] w-full" /> : gasRateChart.length === 0 ? (
               <p className="text-center text-sm text-muted-foreground py-8">No rate changes recorded yet</p>
             ) : (
               <ChartContainer config={gasRateChartConfig} className="h-[200px] w-full">

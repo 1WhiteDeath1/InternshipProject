@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { Scale, ChevronLeft, ChevronRight, FileDown, Plus, LayoutDashboard, Landmark, Banknote } from 'lucide-react';
 import { formatCurrency } from '@/lib/currency';
 import { rangeFor, downloadBlob, type Period, type SummaryData, type ExpenseSummary, type AgTotals } from './shared';
+import { LoadError } from '@/components/LoadError';
 import { OverviewTab } from './OverviewTab';
 import { AgBranchTab } from './AgBranchTab';
 import { ExpensesTab, type ExpensesTabHandle } from './ExpensesTab';
@@ -39,18 +40,24 @@ export default function Finance() {
   const [expenses, setExpenses] = useState<ExpenseSummary | null>(null);
   const [ag, setAg] = useState<AgTotals | null>(null);
   const [agPct, setAgPct] = useState(10);
+  const [failed, setFailed] = useState({ summary: false, ag: false, expenses: false });
   const expensesRef = useRef<ExpensesTabHandle>(null);
   const [focusSignal, setFocusSignal] = useState(0);
   const startExpense = useCallback(() => { setTab('expenses'); setFocusSignal(n => n + 1); }, [setTab]);
 
   const loadHeadlines = useCallback(async () => {
+    // Each figure fails on its own. A failed one is cleared, so last period's
+    // number can't sit under this period's label.
+    const job = (key: 'summary' | 'ag' | 'expenses', request: Promise<unknown>, clear: () => void) => request.then(
+      () => setFailed(f => ({ ...f, [key]: false })),
+      () => { clear(); setFailed(f => ({ ...f, [key]: true })); });
     const jobs: Promise<unknown>[] = [];
     if (canMoney) {
-      jobs.push(api.get(`/billing/reports/summary?period=${period}&date=${range.ref}`).then(r => setSummary(r.data)));
-      jobs.push(api.get(`/billing/ag-branch-advances?date_from=${range.from}&date_to=${range.to}&page_size=1`).then(r => { setAg(r.data.totals); setAgPct(r.data.fee_percentage); }));
+      jobs.push(job('summary', api.get(`/billing/reports/summary?period=${period}&date=${range.ref}`).then(r => setSummary(r.data)), () => setSummary(null)));
+      jobs.push(job('ag', api.get(`/billing/ag-branch-advances?date_from=${range.from}&date_to=${range.to}&page_size=1`).then(r => { setAg(r.data.totals); setAgPct(r.data.fee_percentage); }), () => setAg(null)));
     }
-    if (canExpenses) jobs.push(api.get(`/expenses/summary?date_from=${range.from}&date_to=${range.to}`).then(r => setExpenses(r.data)));
-    try { await Promise.all(jobs); } catch (err) { toast.error(getErrorMessage(err, 'Failed to load figures')); }
+    if (canExpenses) jobs.push(job('expenses', api.get(`/expenses/summary?date_from=${range.from}&date_to=${range.to}`).then(r => setExpenses(r.data)), () => setExpenses(null)));
+    await Promise.all(jobs);
   }, [canMoney, canExpenses, period, range.ref, range.from, range.to]);
   useEffect(() => { queueMicrotask(loadHeadlines); }, [loadHeadlines]);
 
@@ -89,7 +96,8 @@ export default function Finance() {
     } catch (err) { toast.error(getErrorMessage(err, 'Export failed')); }
   };
 
-  const net = summary ? summary.total_revenue - (summary.mess.cost ?? 0) - (canExpenses ? expenses?.grand_total ?? 0 : 0) : null;
+  const overviewFailed = failed.summary || (canExpenses && failed.expenses);
+  const net = summary && !overviewFailed ? summary.total_revenue - (summary.mess.cost ?? 0) - (canExpenses ? expenses?.grand_total ?? 0 : 0) : null;
   const TABS: { id: Tab; label: string; icon: typeof Scale; figure: string | null; tone: string }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, figure: net === null ? null : `${net >= 0 ? '+' : ''}${formatCurrency(net)}`, tone: net !== null && net < 0 ? 'text-red-600' : 'text-emerald-600' },
     { id: 'ag', label: 'AG Branch', icon: Landmark, figure: ag ? `${formatCurrency(ag.fee)} fee` : null, tone: 'text-indigo-600' },
@@ -143,7 +151,7 @@ export default function Finance() {
               <t.icon size={17} className={tab === t.id ? 'text-blue-600' : 'text-muted-foreground'} />
               <span className="flex-1">
                 <span className="block text-sm font-medium leading-tight">{t.label}</span>
-                <span className={`block text-xs font-mono font-semibold ${t.tone}`}>{t.figure ?? '…'}</span>
+                <span className={`block text-xs font-mono font-semibold ${t.tone}`}>{t.figure ?? ((t.id === 'overview' ? overviewFailed : failed[t.id]) ? '—' : '…')}</span>
               </span>
               <kbd className="text-[10px] text-muted-foreground border border-border rounded px-1">{i + 1}</kbd>
             </button>
@@ -151,7 +159,9 @@ export default function Finance() {
         </div>
       </div>
 
-      {tab === 'overview' && <OverviewTab summary={summary} expenses={expenses} ag={ag} canExpenses={canExpenses} onJump={setTab} />}
+      {failed.ag && !(tab === 'overview' && overviewFailed) && tab !== 'expenses' && <LoadError what="the AG Branch totals" onRetry={loadHeadlines} />}
+      {tab === 'expenses' && failed.expenses && <LoadError what="the expense totals" onRetry={loadHeadlines} />}
+      {tab === 'overview' && <OverviewTab summary={summary} expenses={expenses} ag={ag} canExpenses={canExpenses} failed={overviewFailed} onRetry={loadHeadlines} onJump={setTab} />}
       {tab === 'ag' && <AgBranchTab range={range} pct={agPct} totals={ag} />}
       {tab === 'expenses' && <ExpensesTab ref={expensesRef} range={range} summary={expenses} onChanged={loadHeadlines} focusSignal={focusSignal} />}
     </div>

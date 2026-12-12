@@ -28,6 +28,11 @@ export function getActiveToken(): string | null {
   return memoryToken || localStorage.getItem('token');
 }
 
+/** A 403: this role simply isn't allowed that data, which is not a failure. */
+export function isForbidden(err: unknown): boolean {
+  return axios.isAxiosError(err) && err.response?.status === 403;
+}
+
 export function getErrorMessage(err: unknown, fallback = 'Something went wrong'): string {
   if (axios.isAxiosError(err)) {
     const detail = err.response?.data?.detail;

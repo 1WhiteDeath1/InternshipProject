@@ -13,6 +13,7 @@ import { formatCurrency } from '@/lib/currency';
 import { displayName } from '@/lib/names';
 import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { useBusy } from '@/hooks/useBusy';
+import { LoadError } from '@/components/LoadError';
 
 /* The Kitchen's order desk - built for speed at the pass:
    1. pick the customer (type to search, ↑↓ Enter; "checking out" ones float to the top),
@@ -49,6 +50,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [menuFailed, setMenuFailed] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [cursor, setCursor] = useState(0);
@@ -71,11 +73,14 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
   }, []);
   const refresh = useCallback(() => Promise.all([loadCustomers(), loadDetail(selected)]), [loadCustomers, loadDetail, selected]);
 
+  const loadMenu = useCallback(() => api.get('/kitchen/menu')
+    .then(r => { setMenu(r.data); setMenuFailed(false); }, () => setMenuFailed(true)), []);
+
   useEffect(() => {
-    queueMicrotask(() => { loadCustomers(); api.get('/kitchen/menu').then(r => setMenu(r.data)).catch(() => {}); });
+    queueMicrotask(() => { loadCustomers(); loadMenu(); });
     const t = setInterval(() => loadCustomers(), 30000);
     return () => clearInterval(t);
-  }, [loadCustomers]);
+  }, [loadCustomers, loadMenu]);
   useEffect(() => { queueMicrotask(() => loadDetail(selected)); }, [selected, loadDetail]);
   useEffect(() => { if (focusSignal) requestAnimationFrame(() => searchRef.current?.focus()); }, [focusSignal]);
 
@@ -178,7 +183,7 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
             <p className="text-sm">Start typing a name or room in the search box — Enter picks the first match.</p>
           </div>
         ) : (
-          <CustomerPanel detail={detail} menu={menu} canOrder={canOrder} canEdit={canEdit}
+          <CustomerPanel detail={detail} menu={menu} menuFailed={menuFailed} onRetryMenu={loadMenu} canOrder={canOrder} canEdit={canEdit}
             onChanged={refresh} onHistory={() => setHistoryOpen(true)} />
         )}
       </div>
@@ -193,8 +198,8 @@ export function OrderDesk({ focusSignal }: { focusSignal?: number }) {
   );
 }
 
-function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }: {
-  detail: Detail; menu: MenuItem[]; canOrder: boolean; canEdit: boolean; onChanged: () => unknown; onHistory: () => void;
+function CustomerPanel({ detail, menu, menuFailed, onRetryMenu, canOrder, canEdit, onChanged, onHistory }: {
+  detail: Detail; menu: MenuItem[]; menuFailed: boolean; onRetryMenu: () => unknown; canOrder: boolean; canEdit: boolean; onChanged: () => unknown; onHistory: () => void;
 }) {
   const c = detail.customer;
   const [dish, setDish] = useState('');
@@ -318,6 +323,7 @@ function CustomerPanel({ detail, menu, canOrder, canEdit, onChanged, onHistory }
       {/* Take an order */}
       {canOrder && (
         <div className="rounded-xl border border-border bg-card p-3 space-y-2">
+          {menuFailed && <LoadError what="the menu" onRetry={onRetryMenu} className="py-1 justify-start" />}
           <div className="flex items-center gap-2">
             <div className="flex items-center rounded-md border border-input">
               <button type="button" className="px-2 h-9" onClick={() => setQty(q => Math.max(1, q - 1))}><Minus size={14} /></button>
