@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
+import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
 import { formatCurrency } from '@/lib/currency';
 import { RATE_CARD_CATEGORY_LABELS } from '../bookings/shared';
 
@@ -25,11 +26,13 @@ interface GuestRow {
 // checked-in (non-HRA) guest - no approval step, one small audit log entry
 // per change. HRA/mess members have their own separate standing-discount
 // tab (Member Discounts) since they bill monthly, not per-stay.
-export default function GuestDiscountsPanel() {
+export default function GuestDiscountsPanel({ onDirtyChange }: { onDirtyChange?: (count: number) => void }) {
   const [guests, setGuests] = useState<GuestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [draftDiscount, setDraftDiscount] = useState<Record<number, string>>({});
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [errors, setErrors] = useState<Record<number, boolean>>({});
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [savingCategoryId, setSavingCategoryId] = useState<number | null>(null);
 
   const fetchGuests = async () => {
@@ -59,13 +62,7 @@ export default function GuestDiscountsPanel() {
     }
   };
 
-  const saveDiscount = async (guest: GuestRow) => {
-    const raw = draftDiscount[guest.id];
-    const rate = raw === undefined ? guest.discount_rate : Number(raw);
-    if (Number.isNaN(rate) || rate < 0 || rate > 100) {
-      toast.error('Discount must be between 0 and 100');
-      return;
-    }
+  const sendDiscount = async (guest: GuestRow, rate: number) => {
     if (savingId === guest.id) return; // Enter reaches this while the button is disabled
     setSavingId(guest.id);
     try {
@@ -79,6 +76,29 @@ export default function GuestDiscountsPanel() {
       setSavingId(null);
     }
   };
+
+  // Clearing the box never saves 0: taking a discount off is its own action.
+  const saveDiscount = (guest: GuestRow) => {
+    const raw = draftDiscount[guest.id];
+    if (raw === undefined || (raw.trim() !== '' && Number(raw) === guest.discount_rate)) return;
+    const rate = Number(raw);
+    if (raw.trim() === '' || !(rate > 0 && rate <= 100)) { setErrors(prev => ({ ...prev, [guest.id]: true })); return; }
+    sendDiscount(guest, rate);
+  };
+
+  const confirmRemove = (guest: GuestRow) => setConfirmRequest({
+    title: `Remove the ${guest.discount_rate}% discount for ${guest.guest_name}?`,
+    description: 'Their current bill goes back to the full amount.',
+    confirmLabel: 'Remove discount',
+    destructive: true,
+    onConfirm: () => { sendDiscount(guest, 0); },
+  });
+
+  const dirtyCount = guests.filter(r => {
+    const d = draftDiscount[r.id];
+    return d !== undefined && (d.trim() === '' ? r.discount_rate !== 0 : Number(d) !== r.discount_rate);
+  }).length;
+  useEffect(() => { onDirtyChange?.(dirtyCount); }, [dirtyCount, onDirtyChange]);
 
   return (
     <div className="space-y-4">
@@ -101,7 +121,8 @@ export default function GuestDiscountsPanel() {
             <TableBody>
               {guests.map(g => {
                 const draft = draftDiscount[g.id];
-                const dirty = draft !== undefined && Number(draft) !== g.discount_rate;
+                const dirty = draft !== undefined && (draft.trim() === '' ? g.discount_rate !== 0 : Number(draft) !== g.discount_rate);
+                const invalid = !!errors[g.id] && dirty;
                 return (
                   <TableRow key={g.id}>
                     <TableCell className="font-medium">
@@ -123,7 +144,8 @@ export default function GuestDiscountsPanel() {
                         <Input
                           type="number" min={0} max={100} step="any" className="w-20"
                           value={draft !== undefined ? draft : String(g.discount_rate)}
-                          onChange={e => setDraftDiscount(prev => ({ ...prev, [g.id]: e.target.value.replace(/^0+(?=\d)/, '') }))}
+                          aria-invalid={invalid}
+                          onChange={e => { setDraftDiscount(prev => ({ ...prev, [g.id]: e.target.value.replace(/^0+(?=\d)/, '') })); setErrors(prev => ({ ...prev, [g.id]: false })); }}
                           onKeyDown={e => { if (e.key === 'Enter') saveDiscount(g); }}
                         />
                         {dirty && (
@@ -131,7 +153,11 @@ export default function GuestDiscountsPanel() {
                             {savingId === g.id ? 'Saving…' : 'Save'}
                           </Button>
                         )}
+                        {g.discount_rate > 0 && !dirty && (
+                          <Button size="sm" variant="ghost" disabled={savingId === g.id} onClick={() => confirmRemove(g)}>Remove discount</Button>
+                        )}
                       </div>
+                      {invalid && <p className="mt-1 text-xs text-red-600">Enter a discount from 1 to 100, or use Remove discount</p>}
                     </TableCell>
                     <TableCell className="text-right font-mono font-semibold">{formatCurrency(g.total_amount)}</TableCell>
                   </TableRow>
@@ -146,6 +172,7 @@ export default function GuestDiscountsPanel() {
           </Table>
         </CardContent>
       </Card>
+      <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
     </div>
   );
 }
