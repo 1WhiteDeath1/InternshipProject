@@ -15,6 +15,7 @@ import { OrderHistoryDialog } from '@/components/OrderHistoryDialog';
 import { SpecialOrderDialog } from '@/components/SpecialOrderDialog';
 import { DishDetailDialog, type DishDetail, type DishPerson } from '@/pages/kitchen/DishDetailDialog';
 import { useBusy } from '@/hooks/useBusy';
+import { todayISO } from '@/pages/bookings/shared';
 
 /* The merged Meals board - the old standalone Attendance page plus Kitchen's
    Production tab, in one screen organised by DISH rather than by person.
@@ -53,8 +54,129 @@ function fmtTime12h(hhmm: string): string {
   return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${period}`;
 }
 
+function countdown(dueAt: string | null, now: number): { label: string; overdue: boolean } {
+  if (!dueAt) return { label: '—', overdue: false };
+  const utc = dueAt.endsWith('Z') || dueAt.includes('+') ? dueAt : `${dueAt}Z`;
+  const diff = new Date(utc).getTime() - now;
+  const overdue = diff <= 0;
+  const sec = Math.floor(Math.abs(diff) / 1000);
+  if (sec >= 86400) return { label: `${Math.floor(sec / 86400)}d overdue`, overdue };
+  if (sec >= 3600) return { label: `${Math.floor(sec / 3600)}h ${overdue ? 'overdue' : 'left'}`, overdue };
+  return { label: `${overdue ? '-' : ''}${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`, overdue };
+}
+
+/** Owns the one-second tick, so only this line redraws each second. */
+function Countdown({ dueAt }: { dueAt: string | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
+  const { label, overdue } = countdown(dueAt, now);
+  return <p className={`text-xs font-mono ${overdue ? 'text-red-600' : 'text-muted-foreground'}`}>{label}</p>;
+}
+
+const filterRoster = (rows: MatrixRow[], q: string) => !q ? rows
+  : rows.filter(r => r.name.toLowerCase().includes(q) || (r.sub_label || '').toLowerCase().includes(q));
+
+/* Cards carry only a name, a count, a price and one action - anything more
+   goes in the detail dialog the whole card opens.
+
+   These are defined out here on purpose: a component declared inside
+   MealsBoard is a new type on every render, so React would remount it and
+   drop focus and half-finished taps. */
+function DishCard({ d, busy, onOpen, onCooked }: {
+  d: BoardDish; busy: boolean; onOpen: (d: BoardDish) => void; onCooked: (d: BoardDish) => void;
+}) {
+  return (
+    <div className="rounded-md border bg-card hover:border-primary/60 transition-colors">
+      <button type="button" className="w-full text-left p-2.5 space-y-0.5" onClick={() => onOpen(d)}>
+        <div className="flex items-start justify-between gap-2">
+          <span className="font-semibold text-sm leading-tight">{d.name}</span>
+          <Badge className="bg-emerald-100 text-emerald-800 shrink-0">{d.headcount}</Badge>
+        </div>
+        <span className="block text-xs text-muted-foreground">
+          {formatCurrency(d.price_override ?? d.menu_price)}/head
+          {d.gas_amount !== null && ` · gas ${formatCurrency(d.gas_amount)}`}
+        </span>
+        <span className="block text-[11px] text-muted-foreground">Tap for details</span>
+      </button>
+      {d.status !== 'served' && (
+        <div className="px-2.5 pb-2.5">
+          <Button size="sm" className="w-full h-7 bg-orange-600 hover:bg-orange-700" disabled={busy} onClick={() => onCooked(d)}>
+            {busy ? <Loader2 size={13} className="mr-1 animate-spin" /> : <Flame size={13} className="mr-1" />} Cooked
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SpecialCard({ o, busy, onAction }: {
+  o: BoardSpecial; busy: boolean; onAction: (o: BoardSpecial, action: 'start-cooking' | 'complete' | 'cancel') => void;
+}) {
+  const isLate = o.status === 'late';
+  return (
+    <div className={`rounded-md border-l-4 border p-2.5 space-y-1 ${isLate ? 'border-red-400 border-l-red-500 bg-red-50 dark:bg-red-950/20' : 'border-l-fuchsia-500 bg-card'}`}>
+      <p className="text-[10px] font-bold uppercase tracking-wide text-fuchsia-700 dark:text-fuchsia-400">Special order</p>
+      <p className="font-semibold text-sm leading-tight">{o.name}</p>
+      <p className="text-xs text-muted-foreground">{o.consumer_name || 'Unknown'} · qty {o.quantity_ordered}</p>
+      {o.status !== 'served' && <Countdown dueAt={o.due_at} />}
+      <div className="flex gap-1">
+        {(o.status === 'pending' || (isLate && !o.cooking_started_at)) && (
+          <Button size="sm" className="flex-1 h-7 bg-orange-600 hover:bg-orange-700" disabled={busy} onClick={() => onAction(o, 'start-cooking')}>
+            {busy ? <Loader2 size={13} className="mr-1 animate-spin" /> : <Flame size={13} className="mr-1" />} Start
+          </Button>
+        )}
+        {(o.status === 'cooking' || (isLate && o.cooking_started_at)) && (
+          <Button size="sm" className="flex-1 h-7 bg-green-600 hover:bg-green-700" disabled={busy} onClick={() => onAction(o, 'complete')}>{busy && <Loader2 size={13} className="mr-1 animate-spin" />}Done</Button>
+        )}
+        {o.status !== 'served' && (
+          <Button size="sm" variant="ghost" className="h-7" title="Cancel" disabled={busy} onClick={() => onAction(o, 'cancel')}>
+            <XCircle size={14} className="text-red-500" />
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RosterGroup({ title, rows, query, isDisabled, onToggle, onPerson }: {
+  title: string; rows: MatrixRow[]; query: string;
+  isDisabled: (r: MatrixRow) => boolean; onToggle: (r: MatrixRow) => void; onPerson: (p: DishPerson) => void;
+}) {
+  const shown = filterRoster(rows, query);
+  return (
+    <Card>
+      <CardContent className="p-3 space-y-1.5">
+        <h4 className="text-xs font-semibold text-muted-foreground">{title} ({shown.length}{query && rows.length !== shown.length ? ` of ${rows.length}` : ''})</h4>
+        {shown.length === 0 && <p className="text-xs text-muted-foreground">{query ? 'No match' : 'None'}</p>}
+        {shown.map(r => (
+          <div key={`${r.kind}-${r.id}`} className="flex items-center justify-between gap-2 py-1 border-b last:border-0">
+            <button type="button" className="min-w-0 text-left hover:underline"
+              onClick={() => onPerson({ kind: r.kind, id: r.id, name: r.name })}>
+              <span className="block text-sm truncate">{r.name}</span>
+              <span className="block text-xs text-muted-foreground truncate">
+                {r.sub_label || '-'}
+                {r.present && (r.menu_item_name
+                  ? <span className="ml-1 text-emerald-700 dark:text-emerald-400">· {r.menu_item_name}</span>
+                  : <span className="ml-1 text-amber-600">· no dish</span>)}
+              </span>
+            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {r.on_leave && <Badge variant="outline" className="text-[10px]">On Leave</Badge>}
+              {r.status === 'attended' && <Badge className="bg-emerald-100 text-emerald-800 text-[10px]">Served</Badge>}
+              <Switch checked={r.present} disabled={isDisabled(r)} onCheckedChange={() => onToggle(r)} />
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function MealsBoard() {
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(todayISO);
   const [meal, setMeal] = useState<string>(defaultMealForNow());
   const [board, setBoard] = useState<MealBoardData | null>(null);
   const [matrix, setMatrix] = useState<Matrix | null>(null);
@@ -68,7 +190,6 @@ export function MealsBoard() {
   const [rosterOpen, setRosterOpen] = useState(false);
   const [rosterSearch, setRosterSearch] = useState('');
   const [showDone, setShowDone] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
 
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [specialOpen, setSpecialOpen] = useState(false);
@@ -122,9 +243,8 @@ export function MealsBoard() {
   useEffect(() => { setAddDishId(0); setBulkDishId(0); }, [meal, date]);
 
   useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 1000);
     const poll = setInterval(() => { fetchBoard(); }, 20000);
-    return () => { clearInterval(tick); clearInterval(poll); };
+    return () => clearInterval(poll);
   }, [fetchBoard]);
 
   const locked = board?.locked ?? false;
@@ -134,17 +254,6 @@ export function MealsBoard() {
   const allRows = matrix ? [...matrix.dining, ...matrix.non_dining, ...matrix.guests] : [];
   const presentRows = allRows.filter(r => r.present);
   const unassigned = presentRows.filter(r => !r.menu_item_id);
-
-  const countdown = (dueAt: string | null): { label: string; overdue: boolean } => {
-    if (!dueAt) return { label: '—', overdue: false };
-    const utc = dueAt.endsWith('Z') || dueAt.includes('+') ? dueAt : `${dueAt}Z`;
-    const diff = new Date(utc).getTime() - now;
-    const overdue = diff <= 0;
-    const sec = Math.floor(Math.abs(diff) / 1000);
-    if (sec >= 86400) return { label: `${Math.floor(sec / 86400)}d overdue`, overdue };
-    if (sec >= 3600) return { label: `${Math.floor(sec / 3600)}h ${overdue ? 'overdue' : 'left'}`, overdue };
-    return { label: `${overdue ? '-' : ''}${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`, overdue };
-  };
 
   /** assign-item takes the FULL set of eaters for a dish (it diffs to decide
       who to clear), so send everyone already on it plus the newcomer. */
@@ -255,95 +364,9 @@ export function MealsBoard() {
   const doneCount = done.length + specialDone.length;
 
   const q = rosterSearch.trim().toLowerCase();
-  const filterRoster = (rows: MatrixRow[]) => !q ? rows
-    : rows.filter(r => r.name.toLowerCase().includes(q) || (r.sub_label || '').toLowerCase().includes(q));
   const rosterMatches = matrix
-    ? filterRoster(matrix.dining).length + filterRoster(matrix.non_dining).length + filterRoster(matrix.guests).length
+    ? filterRoster(matrix.dining, q).length + filterRoster(matrix.non_dining, q).length + filterRoster(matrix.guests, q).length
     : 0;
-
-  /* Cards carry only a name, a count, a price and one action - anything more
-     goes in the detail dialog the whole card opens. */
-  const DishCard = ({ d }: { d: BoardDish }) => (
-    <div className="rounded-md border bg-card hover:border-primary/60 transition-colors">
-      <button type="button" className="w-full text-left p-2.5 space-y-0.5" onClick={() => setDetailDish(d)}>
-        <div className="flex items-start justify-between gap-2">
-          <span className="font-semibold text-sm leading-tight">{d.name}</span>
-          <Badge className="bg-emerald-100 text-emerald-800 shrink-0">{d.headcount}</Badge>
-        </div>
-        <span className="block text-xs text-muted-foreground">
-          {formatCurrency(d.price_override ?? d.menu_price)}/head
-          {d.gas_amount !== null && ` · gas ${formatCurrency(d.gas_amount)}`}
-        </span>
-        <span className="block text-[11px] text-muted-foreground">Tap for details</span>
-      </button>
-      {d.status !== 'served' && (
-        <div className="px-2.5 pb-2.5">
-          <Button size="sm" className="w-full h-7 bg-orange-600 hover:bg-orange-700" disabled={isBusy(`dish:${d.menu_item_id}`)} onClick={() => handleDishCooked(d)}>
-            {isBusy(`dish:${d.menu_item_id}`) ? <Loader2 size={13} className="mr-1 animate-spin" /> : <Flame size={13} className="mr-1" />} Cooked
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-
-  const SpecialCard = ({ o }: { o: BoardSpecial }) => {
-    const { label, overdue } = countdown(o.due_at);
-    const isLate = o.status === 'late';
-    return (
-      <div className={`rounded-md border-l-4 border p-2.5 space-y-1 ${isLate ? 'border-red-400 border-l-red-500 bg-red-50 dark:bg-red-950/20' : 'border-l-fuchsia-500 bg-card'}`}>
-        <p className="text-[10px] font-bold uppercase tracking-wide text-fuchsia-700 dark:text-fuchsia-400">Special order</p>
-        <p className="font-semibold text-sm leading-tight">{o.name}</p>
-        <p className="text-xs text-muted-foreground">{o.consumer_name || 'Unknown'} · qty {o.quantity_ordered}</p>
-        {o.status !== 'served' && <p className={`text-xs font-mono ${overdue ? 'text-red-600' : 'text-muted-foreground'}`}>{label}</p>}
-        <div className="flex gap-1">
-          {(o.status === 'pending' || (isLate && !o.cooking_started_at)) && (
-            <Button size="sm" className="flex-1 h-7 bg-orange-600 hover:bg-orange-700" disabled={isBusy(`special:${o.id}`)} onClick={() => handleSpecial(o, 'start-cooking')}>
-              {isBusy(`special:${o.id}`) ? <Loader2 size={13} className="mr-1 animate-spin" /> : <Flame size={13} className="mr-1" />} Start
-            </Button>
-          )}
-          {(o.status === 'cooking' || (isLate && o.cooking_started_at)) && (
-            <Button size="sm" className="flex-1 h-7 bg-green-600 hover:bg-green-700" disabled={isBusy(`special:${o.id}`)} onClick={() => handleSpecial(o, 'complete')}>{isBusy(`special:${o.id}`) && <Loader2 size={13} className="mr-1 animate-spin" />}Done</Button>
-          )}
-          {o.status !== 'served' && (
-            <Button size="sm" variant="ghost" className="h-7" title="Cancel" disabled={isBusy(`special:${o.id}`)} onClick={() => handleSpecial(o, 'cancel')}>
-              <XCircle size={14} className="text-red-500" />
-            </Button>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const RosterGroup = ({ title, rows }: { title: string; rows: MatrixRow[] }) => {
-    const shown = filterRoster(rows);
-    return (
-      <Card>
-        <CardContent className="p-3 space-y-1.5">
-          <h4 className="text-xs font-semibold text-muted-foreground">{title} ({shown.length}{q && rows.length !== shown.length ? ` of ${rows.length}` : ''})</h4>
-          {shown.length === 0 && <p className="text-xs text-muted-foreground">{q ? 'No match' : 'None'}</p>}
-          {shown.map(r => (
-            <div key={`${r.kind}-${r.id}`} className="flex items-center justify-between gap-2 py-1 border-b last:border-0">
-              <button type="button" className="min-w-0 text-left hover:underline"
-                onClick={() => setHistoryPerson({ kind: r.kind, id: r.id, name: r.name })}>
-                <span className="block text-sm truncate">{r.name}</span>
-                <span className="block text-xs text-muted-foreground truncate">
-                  {r.sub_label || '-'}
-                  {r.present && (r.menu_item_name
-                    ? <span className="ml-1 text-emerald-700 dark:text-emerald-400">· {r.menu_item_name}</span>
-                    : <span className="ml-1 text-amber-600">· no dish</span>)}
-                </span>
-              </button>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {r.on_leave && <Badge variant="outline" className="text-[10px]">On Leave</Badge>}
-                {r.status === 'attended' && <Badge className="bg-emerald-100 text-emerald-800 text-[10px]">Served</Badge>}
-                <Switch checked={r.present} disabled={rowDisabled(r)} onCheckedChange={() => handleToggle(r)} />
-              </div>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-    );
-  };
 
   return (
     <div className="space-y-4">
@@ -447,8 +470,8 @@ export function MealsBoard() {
               </div>
             )}
 
-            {toCook.map(d => <DishCard key={d.menu_item_id} d={d} />)}
-            {specialPending.map(o => <SpecialCard key={o.id} o={o} />)}
+            {toCook.map(d => <DishCard key={d.menu_item_id} d={d} busy={isBusy(`dish:${d.menu_item_id}`)} onOpen={setDetailDish} onCooked={handleDishCooked} />)}
+            {specialPending.map(o => <SpecialCard key={o.id} o={o} busy={isBusy(`special:${o.id}`)} onAction={handleSpecial} />)}
             {toCook.length + specialPending.length === 0 && unassigned.length === 0 && (
               <p className="text-xs text-muted-foreground">Nothing waiting</p>
             )}
@@ -458,7 +481,7 @@ export function MealsBoard() {
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex justify-between">
               <span>Cooking</span><span>{specialCooking.length}</span>
             </h3>
-            {specialCooking.map(o => <SpecialCard key={o.id} o={o} />)}
+            {specialCooking.map(o => <SpecialCard key={o.id} o={o} busy={isBusy(`special:${o.id}`)} onAction={handleSpecial} />)}
             {specialCooking.length === 0 && <p className="text-xs text-muted-foreground">Only special orders pass through here</p>}
           </div>
 
@@ -476,8 +499,8 @@ export function MealsBoard() {
             {showDone && (
               <>
                 <button type="button" onClick={() => setShowDone(false)} className="text-xs text-muted-foreground hover:text-foreground">▾ collapse</button>
-                {done.map(d => <DishCard key={d.menu_item_id} d={d} />)}
-                {specialDone.map(o => <SpecialCard key={o.id} o={o} />)}
+                {done.map(d => <DishCard key={d.menu_item_id} d={d} busy={isBusy(`dish:${d.menu_item_id}`)} onOpen={setDetailDish} onCooked={handleDishCooked} />)}
+                {specialDone.map(o => <SpecialCard key={o.id} o={o} busy={isBusy(`special:${o.id}`)} onAction={handleSpecial} />)}
               </>
             )}
           </div>
@@ -501,9 +524,9 @@ export function MealsBoard() {
             {q && <p className="text-xs text-muted-foreground">{rosterMatches} match{rosterMatches === 1 ? '' : 'es'}</p>}
             {matrix && (
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-                <RosterGroup title="Dining Members" rows={matrix.dining} />
-                <RosterGroup title="Non-Dining Members" rows={matrix.non_dining} />
-                <RosterGroup title="Room Guests" rows={matrix.guests} />
+                <RosterGroup title="Dining Members" rows={matrix.dining} query={q} isDisabled={rowDisabled} onToggle={handleToggle} onPerson={setHistoryPerson} />
+                <RosterGroup title="Non-Dining Members" rows={matrix.non_dining} query={q} isDisabled={rowDisabled} onToggle={handleToggle} onPerson={setHistoryPerson} />
+                <RosterGroup title="Room Guests" rows={matrix.guests} query={q} isDisabled={rowDisabled} onToggle={handleToggle} onPerson={setHistoryPerson} />
               </div>
             )}
             {!locked && !matrix?.has_saved_records && (

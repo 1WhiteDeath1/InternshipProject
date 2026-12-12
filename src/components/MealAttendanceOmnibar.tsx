@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { Search, Plus, UserPlus, Lock } from 'lucide-react';
 import { useBusy } from '@/hooks/useBusy';
+import { todayISO } from '@/pages/bookings/shared';
 
 interface LookupResult {
   kind: 'member' | 'booking' | 'guest';
@@ -62,7 +63,7 @@ export function MealAttendanceOmnibar({
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isFutureDate = date > new Date().toISOString().slice(0, 10);
+  const isFutureDate = date > todayISO();
   const panelOpen = focused || q.trim().length > 0;
 
   // Reset the meal selection to just the tab being viewed whenever it
