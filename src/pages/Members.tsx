@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api, { getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/useAuth';
@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { Search, Plus, IdCard, ArrowRightLeft, Receipt } from 'lucide-react';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/ConfirmDialog';
+import { Pagination, PaginationContent, PaginationItem, PaginationNext, PaginationPrevious } from '@/components/ui/pagination';
 import { useBusy } from '@/hooks/useBusy';
 
 interface Member {
@@ -36,6 +37,8 @@ interface Member {
   current_room_number: string | null;
 }
 
+const PAGE_SIZE = 25;
+
 const emptyForm = {
   service_number: '', full_name: '', rank: '', unit: '', mess_category: 'officers', is_womens_bloc: false,
   dining_status: 'dining', is_hra: false, hra_stay_type: '', dorm_location: '', phone: '', email: '', custom_discount_rate: 0,
@@ -47,32 +50,54 @@ export default function Members() {
   const [members, setMembers] = useState<Member[]>([]);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  // Whole-roster figures for the tiles: the rows on screen are only one page.
+  const [counts, setCounts] = useState<{ active: number; officers: number } | null>(null);
+  const latestFetch = useRef(0);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState(emptyForm);
 
   const fetchMembers = async () => {
+    const request = ++latestFetch.current;
     try {
-      const res = await api.get(`/members?search=${search}`);
+      const res = await api.get(`/members?search=${encodeURIComponent(search)}&page=${page}&page_size=${PAGE_SIZE}`);
+      if (request !== latestFetch.current) return; // a newer search or page has been asked for
       setMembers(res.data.items);
+      setTotal(res.data.total);
     } catch { toast.error('Failed to load members'); }
   };
+
+  const fetchCounts = async () => {
+    try {
+      const [active, officers] = await Promise.all([
+        api.get('/members?status=active&page_size=1'),
+        api.get('/members?mess_category=officers&page_size=1'),
+      ]);
+      setCounts({ active: active.data.total, officers: officers.data.total });
+    } catch { toast.error('Failed to load member counts'); }
+  };
+
+  const refresh = () => { fetchMembers(); fetchCounts(); };
 
   useEffect(() => {
     queueMicrotask(() => {
       setLoading(true);
       fetchMembers().finally(() => setLoading(false));
     });
-  }, [search]);
+  }, [search, page]);
+
+  useEffect(() => { queueMicrotask(fetchCounts); }, []);
 
   // Refresh if the global "+ Add Member" top-bar shortcut is used while
-  // this page is already mounted. Re-subscribed whenever `search` changes
-  // so the listener always refetches with the current search term.
+  // this page is already mounted. Re-subscribed whenever the search or page
+  // changes so the listener always refetches what is on screen.
   useEffect(() => {
-    window.addEventListener('members:changed', fetchMembers);
-    return () => window.removeEventListener('members:changed', fetchMembers);
-  }, [search]);
+    window.addEventListener('members:changed', refresh);
+    return () => window.removeEventListener('members:changed', refresh);
+  }, [search, page]);
 
   const { isBusy, run } = useBusy();
 
@@ -117,7 +142,7 @@ export default function Members() {
         toast.success('Member created');
       }
       setDialogOpen(false);
-      fetchMembers();
+      refresh();
     } catch (err) { toast.error(getErrorMessage(err, 'Failed to save member')); }
   });
 
@@ -134,7 +159,7 @@ export default function Members() {
         try {
           await api.post(`/members/${id}/status`, { status, reason });
           toast.success('Member status updated');
-          fetchMembers();
+          refresh();
         } catch (err) { toast.error(getErrorMessage(err, 'Failed')); }
       },
     });
@@ -145,7 +170,9 @@ export default function Members() {
     return <Badge className={colors[status] || ''}>{status}</Badge>;
   };
 
-  const activeCount = members.filter(m => m.status === 'active').length;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const firstShown = (page - 1) * PAGE_SIZE + 1;
+  const lastShown = Math.min(page * PAGE_SIZE, total);
 
   return (
     <div className="space-y-6">
@@ -240,11 +267,11 @@ export default function Members() {
       </div>
 
       <div className="grid grid-cols-2 gap-4">
-        <Card><CardContent className="p-5"><p className="text-sm text-muted-foreground">Active Members</p><p className="text-2xl font-bold">{activeCount}</p></CardContent></Card>
-        <Card><CardContent className="p-5"><p className="text-sm text-muted-foreground">Officers</p><p className="text-2xl font-bold">{members.filter(m => m.mess_category === 'officers').length}</p></CardContent></Card>
+        <Card><CardContent className="p-5"><p className="text-sm text-muted-foreground">Active Members</p><p className="text-2xl font-bold">{counts?.active ?? '—'}</p></CardContent></Card>
+        <Card><CardContent className="p-5"><p className="text-sm text-muted-foreground">Officers</p><p className="text-2xl font-bold">{counts?.officers ?? '—'}</p></CardContent></Card>
       </div>
 
-      <div className="relative max-w-sm"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} /><Input placeholder="Search members..." value={search} onChange={e => setSearch(e.target.value)} className="pl-10" /></div>
+      <div className="relative max-w-sm"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} /><Input placeholder="Search members..." value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} className="pl-10" /></div>
 
       <Card>
         <CardContent className="p-0">
@@ -286,6 +313,28 @@ export default function Members() {
           </Table>
         </CardContent>
       </Card>
+
+      {total > 0 && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">Showing {firstShown}–{lastShown} of {total} member{total === 1 ? '' : 's'}</p>
+          {total > PAGE_SIZE && (
+            <Pagination className="mx-0 w-auto">
+              <PaginationContent>
+                <PaginationItem>
+                  {/* href keeps the link reachable by keyboard */}
+                  <PaginationPrevious href="#" aria-disabled={page === 1} className={page === 1 ? 'pointer-events-none opacity-50' : ''}
+                    onClick={e => { e.preventDefault(); if (page > 1) setPage(page - 1); }} />
+                </PaginationItem>
+                <PaginationItem><span className="px-2 text-sm">Page {page} of {pageCount}</span></PaginationItem>
+                <PaginationItem>
+                  <PaginationNext href="#" aria-disabled={page === pageCount} className={page === pageCount ? 'pointer-events-none opacity-50' : ''}
+                    onClick={e => { e.preventDefault(); if (page < pageCount) setPage(page + 1); }} />
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
+          )}
+        </div>
+      )}
 
       <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
     </div>
